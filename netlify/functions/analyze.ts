@@ -37,8 +37,7 @@ interface GeminiResponse {
 }
 
 const MAX_BODY_BYTES = 15 * 1024;
-const MODEL_URL =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'no-store',
@@ -226,34 +225,61 @@ function buildCoachPrompt(input: ValidRequest): string {
 }
 
 async function callGemini(prompt: string, apiKey: string): Promise<unknown> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
-  try {
-    const response = await fetch(MODEL_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.35,
-          maxOutputTokens: 4096,
-        },
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`Gemini upstream status ${response.status}`);
-    const data = (await response.json()) as GeminiResponse;
-    const rawText = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
-    const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-    if (!cleaned) throw new Error('Gemini returned an empty response');
-    return JSON.parse(cleaned) as unknown;
-  } finally {
-    clearTimeout(timeout);
+  let lastError: Error = new Error('Gemini unavailable');
+
+  for (const model of GEMINI_MODELS) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
+        }),
+        signal: controller.signal,
+      });
+
+      const responseText = await response.text();
+      if (!response.ok) {
+        console.error(`[Gemini] ${model} HTTP ${response.status}: ${responseText}`);
+        lastError = new Error(`Gemini upstream status ${response.status}`);
+        continue;
+      }
+
+      let rawText: string;
+      try {
+        const data = JSON.parse(responseText) as GeminiResponse;
+        rawText = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+      } catch {
+        console.error(`[Gemini] ${model} HTTP ${response.status} JSON parse failed: ${responseText}`);
+        lastError = new Error('Gemini returned invalid JSON');
+        continue;
+      }
+
+      const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+      if (!cleaned) {
+        console.error(`[Gemini] ${model} HTTP ${response.status} empty response: ${responseText}`);
+        lastError = new Error('Gemini returned an empty response');
+        continue;
+      }
+
+      try {
+        return JSON.parse(cleaned) as unknown;
+      } catch {
+        console.error(`[Gemini] ${model} HTTP ${response.status} content JSON parse failed: ${responseText}`);
+        lastError = new Error('Gemini returned invalid content JSON');
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      clearTimeout(timeout);
+    }
   }
+
+  throw lastError;
 }
 
 function toParsedText(value: unknown, fallback: string, maxLength: number): string {
