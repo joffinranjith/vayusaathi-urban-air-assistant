@@ -37,7 +37,7 @@ interface GeminiResponse {
 }
 
 const MAX_BODY_BYTES = 15 * 1024;
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+const GEMINI_MODELS = ['gemini-3.8-flash'] as const;
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'no-store',
