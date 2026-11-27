@@ -37,7 +37,12 @@ interface GeminiResponse {
 }
 
 const MAX_BODY_BYTES = 15 * 1024;
-const GEMINI_MODELS = ['gemini-3.8-flash'] as const;
+const GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.1-flash-lite',
+] as const;
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'no-store',
@@ -243,7 +248,7 @@ async function callGemini(prompt: string, apiKey: string): Promise<unknown> {
       });
 
       const responseText = await response.text();
-      if (!response.ok) {
+      if (response.status !== 200) {
         console.error(`[Gemini] ${model} HTTP ${response.status}: ${responseText}`);
         lastError = new Error(`Gemini upstream status ${response.status}`);
         continue;
@@ -267,7 +272,9 @@ async function callGemini(prompt: string, apiKey: string): Promise<unknown> {
       }
 
       try {
-        return JSON.parse(cleaned) as unknown;
+        const parsed = JSON.parse(cleaned) as unknown;
+        console.info(`[Gemini] succeeded with ${model}`);
+        return parsed;
       } catch {
         console.error(`[Gemini] ${model} HTTP ${response.status} content JSON parse failed: ${responseText}`);
         lastError = new Error('Gemini returned invalid content JSON');
