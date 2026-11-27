@@ -113,6 +113,18 @@ function commuteReasoning(profile: LifestyleProfile): string {
 }
 
 /**
+ * Explain why an indoor morning routine protects this household.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param sensitive - Whether anyone in the household is pollution-sensitive.
+ * @param profile - Current lifestyle profile.
+ * @returns One personalised, quantified sentence.
+ */
+function morningReasoning(pm25: number, sensitive: boolean, profile: LifestyleProfile): string {
+  const doseNote = sensitive ? `${vulnerabilityPhrase(profile)} absorb a larger dose per breath, so ` : '';
+  return `At ${Math.round(pm25)} µg/m³ PM2.5, the early boundary layer is still shallow. ${doseNote}a 20-minute indoor routine protects the same health goal without the exposure.`;
+}
+
+/**
  * Build the early-morning routine step.
  * @param pm25 - Current PM2.5 in µg/m³.
  * @param profile - Current lifestyle profile.
@@ -128,7 +140,7 @@ function buildMorningStep(pm25: number, profile: LifestyleProfile): RoutineStep 
     title: sensitive
       ? 'Keep the first outdoor walk indoors; start with a sealed-room warm-up'
       : 'Replace the dawn outdoor workout with an indoor mobility circuit',
-    reasoning: `At ${Math.round(pm25)} µg/m³ PM2.5, the early boundary layer is still shallow. ${sensitive ? `${vulnerabilityPhrase(profile)} absorb a larger dose per breath, so ` : ''}a 20-minute indoor routine protects the same health goal without the exposure.`,
+    reasoning: morningReasoning(pm25, sensitive, profile),
     impact: `Reduces inhaled PM2.5 dose by ~${reduction}% vs. a 7 AM outdoor walk`,
     exposureReductionPct: reduction,
   };
@@ -165,6 +177,17 @@ function buildMiddayStep(
 }
 
 /**
+ * Choose the evening action title for the selected commute and plan scope.
+ * @param profile - Current lifestyle profile.
+ * @returns One concise, mode-aware action title.
+ */
+function eveningStepTitle(profile: LifestyleProfile): string {
+  if (profile.commute === 'home') return 'Finish cooking with exhaust on and keep the balcony door shut';
+  if (profile.mode === 'community') return 'Stagger RWA school pickups and enforce a no-idling zone';
+  return `Swap the ${COMMUTE_LABELS[profile.commute]} peak-hour trip for a lower-emission route`;
+}
+
+/**
  * Build the evening-peak routine step.
  * @param pm25 - Current PM2.5 in µg/m³.
  * @param peakLabel - Label of the peak smog hour.
@@ -178,12 +201,7 @@ function buildEveningStep(pm25: number, peakLabel: string, profile: LifestylePro
     id: 'routine-evening-peak',
     phase: 'evening-peak',
     window: '17:00–21:00',
-    title:
-      profile.commute === 'home'
-        ? 'Finish cooking with exhaust on and keep the balcony door shut'
-        : community
-          ? 'Stagger RWA school pickups and enforce a no-idling zone'
-          : `Swap the ${COMMUTE_LABELS[profile.commute]} peak-hour trip for a lower-emission route`,
+    title: eveningStepTitle(profile),
     reasoning: `PM2.5 peaks near ${peakLabel}. ${commuteReasoning(profile)} ${
       community ? 'At community scale, staggered pickups also cut idling for every nearby family.' : ''
     }`,
@@ -192,6 +210,21 @@ function buildEveningStep(pm25: number, peakLabel: string, profile: LifestylePro
     )} kg CO₂ per trip`,
     exposureReductionPct: reduction,
   };
+}
+
+/**
+ * Explain the overnight source-control or filtration priority.
+ * @param profile - Current lifestyle profile.
+ * @param sensitive - Whether anyone in the household is pollution-sensitive.
+ * @returns One personalised, scientifically honest sentence.
+ */
+function nightReasoning(profile: LifestyleProfile, sensitive: boolean): string {
+  const sourceNote = profile.home.includes('solid-fuel')
+    ? 'Solid fuel or generator exhaust near a window can raise indoor PM2.5 above outdoor levels; shifting the source is the highest-leverage fix.'
+    : 'A sealed sleep room with a correctly sized filter gives sensitive members an 8-hour recovery period.';
+  return `Night-time inversion traps pollutants at street level. ${sourceNote} ${
+    sensitive ? `Prioritise the room used by ${vulnerabilityPhrase(profile)}.` : ''
+  }`;
 }
 
 /**
@@ -210,11 +243,7 @@ function buildNightStep(pm25: number, profile: LifestyleProfile): RoutineStep {
     title: profile.home.includes('solid-fuel')
       ? 'Move backup heating / generator use outdoors and away from windows'
       : 'Create one clean-air sleep room: seal gaps and run filtration on recirculate',
-    reasoning: `Night-time inversion traps pollutants at street level. ${
-      profile.home.includes('solid-fuel')
-        ? 'Solid fuel or generator exhaust near a window can raise indoor PM2.5 above outdoor levels; shifting the source is the highest-leverage fix.'
-        : 'A sealed sleep room with a correctly sized filter gives sensitive members an 8-hour recovery period.'
-    } ${sensitive ? `Prioritise the room used by ${vulnerabilityPhrase(profile)}.` : ''}`,
+    reasoning: nightReasoning(profile, sensitive),
     impact: `Lowers overnight bedroom PM2.5 by ~${reduction}%`,
     exposureReductionPct: reduction,
   };
@@ -245,6 +274,64 @@ function buildRoutine(telemetry: Telemetry, profile: LifestyleProfile): RoutineS
 }
 
 /**
+ * Build the timed-ventilation zero-cost hack.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param windowHint - Human-readable cleanest ventilation window.
+ * @returns The ventilation hack.
+ */
+function ventilationHack(pm25: number, windowHint: string): IndoorHack {
+  return {
+    id: 'hack-timed-ventilation',
+    title: 'Timed cross-ventilation, not all-day open windows',
+    tier: 'zero-cost',
+    costInr: 0,
+    pm25ReductionPct: percentFromPm25(pm25, 28),
+    difficulty: 'Easy',
+    mechanism: `Open opposite windows for 8–12 minutes near ${windowHint}, then close and re-seal. One air change at the cleanest hour removes accumulated indoor aerosols without refilling the room with smog.`,
+    scienceNote: 'Air-exchange rate matters more than plant count; outdoor PM2.5 sets the floor for indoor PM2.5.',
+  };
+}
+
+/**
+ * Build the wet-cleaning zero-cost hack.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @returns The dust-suppression hack.
+ */
+function wetCleaningHack(pm25: number): IndoorHack {
+  return {
+    id: 'hack-wet-mopping',
+    title: 'Wet mop and cloth dusting instead of dry sweeping',
+    tier: 'zero-cost',
+    costInr: 0,
+    pm25ReductionPct: percentFromPm25(pm25, 18),
+    difficulty: 'Easy',
+    mechanism: 'Water captures settled dust so it cannot be re-suspended into the breathing zone by a dry broom.',
+    scienceNote: 'Resuspended coarse dust contributes to PM10 and carries adsorbed semi-volatile organics.',
+  };
+}
+
+/**
+ * Build the kitchen-source-control zero-cost hack.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param profile - Current lifestyle profile.
+ * @returns The cooking-exhaust hack.
+ */
+function kitchenExhaustHack(pm25: number, profile: LifestyleProfile): IndoorHack {
+  return {
+    id: 'hack-kitchen-exhaust',
+    title: 'Kitchen exhaust discipline: hood on high, window shut',
+    tier: 'zero-cost',
+    costInr: 0,
+    pm25ReductionPct: percentFromPm25(pm25, 24),
+    difficulty: 'Easy',
+    mechanism: profile.home.includes('solid-fuel')
+      ? 'Run the hood while cooking and move solid-fuel or generator use fully outdoors; never let combustion exhaust enter the flat.'
+      : 'Run the hood during high-heat cooking and 5 minutes after, keeping the window closed so the hood does not pull in outdoor smog.',
+    scienceNote: 'Cooking can temporarily exceed outdoor PM2.5; source capture is more effective than dilution.',
+  };
+}
+
+/**
  * Build the zero-cost habit hacks.
  * @param pm25 - Current PM2.5 in µg/m³.
  * @param windowHint - Human-readable cleanest ventilation window.
@@ -252,40 +339,7 @@ function buildRoutine(telemetry: Telemetry, profile: LifestyleProfile): RoutineS
  * @returns Zero-cost hacks in their canonical order.
  */
 function buildZeroCostHacks(pm25: number, windowHint: string, profile: LifestyleProfile): IndoorHack[] {
-  return [
-    {
-      id: 'hack-timed-ventilation',
-      title: 'Timed cross-ventilation, not all-day open windows',
-      tier: 'zero-cost',
-      costInr: 0,
-      pm25ReductionPct: percentFromPm25(pm25, 28),
-      difficulty: 'Easy',
-      mechanism: `Open opposite windows for 8–12 minutes near ${windowHint}, then close and re-seal. One air change at the cleanest hour removes accumulated indoor aerosols without refilling the room with smog.`,
-      scienceNote: 'Air-exchange rate matters more than plant count; outdoor PM2.5 sets the floor for indoor PM2.5.',
-    },
-    {
-      id: 'hack-wet-mopping',
-      title: 'Wet mop and cloth dusting instead of dry sweeping',
-      tier: 'zero-cost',
-      costInr: 0,
-      pm25ReductionPct: percentFromPm25(pm25, 18),
-      difficulty: 'Easy',
-      mechanism: 'Water captures settled dust so it cannot be re-suspended into the breathing zone by a dry broom.',
-      scienceNote: 'Resuspended coarse dust contributes to PM10 and carries adsorbed semi-volatile organics.',
-    },
-    {
-      id: 'hack-kitchen-exhaust',
-      title: 'Kitchen exhaust discipline: hood on high, window shut',
-      tier: 'zero-cost',
-      costInr: 0,
-      pm25ReductionPct: percentFromPm25(pm25, 24),
-      difficulty: 'Easy',
-      mechanism: profile.home.includes('solid-fuel')
-        ? 'Run the hood while cooking and move solid-fuel or generator use fully outdoors; never let combustion exhaust enter the flat.'
-        : 'Run the hood during high-heat cooking and 5 minutes after, keeping the window closed so the hood does not pull in outdoor smog.',
-      scienceNote: 'Cooking can temporarily exceed outdoor PM2.5; source capture is more effective than dilution.',
-    },
-  ];
+  return [ventilationHack(pm25, windowHint), wetCleaningHack(pm25), kitchenExhaustHack(pm25, profile)];
 }
 
 /**
@@ -510,23 +564,24 @@ export function buildFallbackPlan(telemetry: Telemetry, profile: LifestyleProfil
   };
 }
 
-/**
- * Deterministic, locally grounded answer used when Gemini is unavailable.
- * @param question - Sanitised user question.
- * @param telemetry - Live telemetry snapshot.
- * @param profile - Current lifestyle profile.
- * @returns A concise, quantified answer grounded in live values.
- */
-export function buildFallbackCoachAnswer(
-  question: string,
-  telemetry: Telemetry,
-  profile: LifestyleProfile,
-): string {
-  const q = question.toLowerCase();
-  const { pm25, usAqi } = telemetry.current;
-  const windowText = safeWindowSummary(telemetry.hourly);
-  const sensitive = hasSensitiveGroup(profile) ? vulnerabilityPhrase(profile) : 'your household';
+/** Pre-computed context shared by all deterministic coach answer branches. */
+interface CoachContext {
+  q: string;
+  telemetry: Telemetry;
+  profile: LifestyleProfile;
+  pm25: number;
+  usAqi: number;
+  windowText: string;
+  sensitive: string;
+}
 
+/**
+ * Answer health-protection questions with ventilation, mask, plant and filter guidance.
+ * @param ctx - Pre-computed coach context.
+ * @returns A grounded answer, or null when the question is about another topic.
+ */
+function healthCoachAnswer(ctx: CoachContext): string | null {
+  const { q, telemetry, profile, pm25, usAqi, windowText, sensitive } = ctx;
   if (/vent|window|fresh air|air out/.test(q)) {
     return `In ${telemetry.city.name}, outdoors is ${Math.round(pm25)} µg/m³ PM2.5 right now (US AQI ${roundAqi(
       usAqi,
@@ -541,6 +596,16 @@ export function buildFallbackCoachAnswer(
   if (/purifier|filter|merv|hepa|cadR/i.test(q)) {
     return `For your ${profile.home.join(' and ') || 'home'} setup, target 5 air changes per hour: CADR ≈ room area (m²) × height (m) × 5. A ₹1,400 MERV-13 CR box or a ₹6,500 HEPA purifier can cut indoor PM2.5 by 48–62% when windows stay shut.`;
   }
+  return null;
+}
+
+/**
+ * Answer source-control, commute and conditions questions.
+ * @param ctx - Pre-computed coach context.
+ * @returns A grounded answer, or null when the question is about another topic.
+ */
+function sourceCoachAnswer(ctx: CoachContext): string | null {
+  const { q, telemetry, profile, pm25, windowText } = ctx;
   if (/burn|compost|generator|kerosene|wood|cook/.test(q)) {
     return `Source control beats dilution. Move kerosene, wood or generator use outdoors and away from windows, use the kitchen hood on high, and ask your RWA to compost leaves instead of burning them. Open burning and backup combustion can add 100+ g of PM2.5 per month to the neighbourhood.`;
   }
@@ -549,10 +614,36 @@ export function buildFallbackCoachAnswer(
       38 * severityMultiplier(pm25),
     )} g of PM2.5 and 11 kg of CO₂ per month.`;
   }
-  if (/aqi|today|why|smog|inversion/.test(q)) {
-    return describeConditions(telemetry);
-  }
+  if (/aqi|today|why|smog|inversion/.test(q)) return describeConditions(telemetry);
+  return null;
+}
+
+/**
+ * Deterministic, locally grounded answer used when Gemini is unavailable.
+ * @param question - Sanitised user question.
+ * @param telemetry - Live telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns A concise, quantified answer grounded in live values.
+ */
+export function buildFallbackCoachAnswer(
+  question: string,
+  telemetry: Telemetry,
+  profile: LifestyleProfile,
+): string {
+  const { pm25, usAqi } = telemetry.current;
+  const ctx: CoachContext = {
+    q: question.toLowerCase(),
+    telemetry,
+    profile,
+    pm25,
+    usAqi,
+    windowText: safeWindowSummary(telemetry.hourly),
+    sensitive: hasSensitiveGroup(profile) ? vulnerabilityPhrase(profile) : 'your household',
+  };
+
+  const targeted = healthCoachAnswer(ctx) ?? sourceCoachAnswer(ctx);
+  if (targeted) return targeted;
   return `Grounded in live data for ${telemetry.city.name}: US AQI ${roundAqi(
     usAqi,
-  )}, PM2.5 ${Math.round(pm25)} µg/m³. ${windowText}. For ${sensitive}, the highest-impact steps are sealing the sleep room, filtering the air, and avoiding outdoor exertion at the worst hour. Ask me about ventilation, masks, plants, filters, cooking or commuting for a specific answer.`;
+  )}, PM2.5 ${Math.round(pm25)} µg/m³. ${ctx.windowText}. For ${ctx.sensitive}, the highest-impact steps are sealing the sleep room, filtering the air, and avoiding outdoor exertion at the worst hour. Ask me about ventilation, masks, plants, filters, cooking or commuting for a specific answer.`;
 }

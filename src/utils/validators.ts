@@ -74,6 +74,34 @@ export function sanitizeTextInput(value: unknown, maxLength: number, options?: S
 }
 
 /**
+ * Narrow an untrusted string to a member of an allowed enum set.
+ * @param value - Untrusted value.
+ * @param allowed - Set of accepted values.
+ * @param fallback - Value used when the input is not allowed.
+ * @returns A permitted enum member.
+ */
+export function enumValue<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+  return typeof value === 'string' && allowed.has(value as T) ? (value as T) : fallback;
+}
+
+/**
+ * Sanitise untrusted text and fall back when the result is empty.
+ * @param value - Untrusted field value.
+ * @param fallback - Value used when the input is missing or empty.
+ * @param maxLength - Maximum number of characters in the result.
+ * @param options - Optional whitespace-collapse behaviour.
+ * @returns A safe, bounded string.
+ */
+export function textWithFallback(
+  value: unknown,
+  fallback: string,
+  maxLength: number,
+  options?: SanitizeOptions,
+): string {
+  return sanitizeTextInput(value, maxLength, options) || fallback;
+}
+
+/**
  * Coerce an untrusted value into a finite number without clamping it.
  * @param value - Untrusted number or numeric string.
  * @param fallback - Value used for non-finite input.

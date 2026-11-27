@@ -1,17 +1,12 @@
 import { useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { FlaskConical, IndianRupee, ShieldCheck, Wrench } from 'lucide-react';
+import { INDOOR_HACK_TABS } from '../constants/airQualityConstants';
 import type { HackTier, IndoorHack } from '../types/airQuality';
 
 interface IndoorHacksPanelProps {
   hacks: IndoorHack[];
 }
-
-const TABS: readonly { tier: HackTier; label: string }[] = [
-  { tier: 'zero-cost', label: 'Zero-Cost Habits' },
-  { tier: 'low-cost', label: 'Low-Cost DIY' },
-  { tier: 'appliance', label: 'Appliance Optimization' },
-];
 
 /**
  * Render budget-filtered indoor hacks in an accessible tab set.
@@ -21,15 +16,15 @@ const TABS: readonly { tier: HackTier; label: string }[] = [
 export default function IndoorHacksPanel({ hacks }: IndoorHacksPanelProps): JSX.Element {
   const [active, setActive] = useState<HackTier>('zero-cost');
   const visible = hacks.filter((hack) => hack.tier === active);
-  const activeIndex = TABS.findIndex((tab) => tab.tier === active);
+  const activeIndex = INDOOR_HACK_TABS.findIndex((tab) => tab.tier === active);
 
   const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
     event.preventDefault();
     const nextIndex = event.key === 'ArrowRight'
-      ? (activeIndex + 1) % TABS.length
-      : (activeIndex - 1 + TABS.length) % TABS.length;
-    setActive(TABS[nextIndex].tier);
+      ? (activeIndex + 1) % INDOOR_HACK_TABS.length
+      : (activeIndex - 1 + INDOOR_HACK_TABS.length) % INDOOR_HACK_TABS.length;
+    setActive(INDOOR_HACK_TABS[nextIndex].tier);
     document.getElementById(`hack-tab-${nextIndex}`)?.focus();
   };
 
@@ -45,7 +40,7 @@ export default function IndoorHacksPanel({ hacks }: IndoorHacksPanelProps): JSX.
       </div>
 
       <div role="tablist" aria-label="Indoor hack categories" onKeyDown={onTabKeyDown} className="flex flex-wrap gap-2">
-        {TABS.map((tab, index) => {
+        {INDOOR_HACK_TABS.map((tab, index) => {
           const selected = tab.tier === active;
           return (
             <button

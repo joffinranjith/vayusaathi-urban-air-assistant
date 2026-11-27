@@ -25,6 +25,7 @@ VayuSaathi solves this with:
 
 ```text
 Browser (Vite + React 18 + TypeScript strict)
+├── ErrorBoundary ──► accessible recovery UI for any render-time exception
 ├── Header / skip link / scope switch
 ├── LocationSelector ──► Open-Meteo Geocoding API (debounced 350 ms)
 ├── TelemetryBanner  ──► Open-Meteo Air Quality API (10-min session cache)
@@ -42,6 +43,7 @@ Netlify Function: netlify/functions/analyze.ts
 src/constants/airQualityConstants.ts  typed AQI bands, limits, cache TTLs, city coordinates, card theme
 src/hooks/useAirQualityPlan.ts        all telemetry/plan state and cancellation logic
 src/hooks/useDialogFocus.ts           shared Escape, Tab trap and focus restoration
+src/components/ErrorBoundary.tsx      render-error containment with a retry action
 src/utils/validators.ts               runtime type guards and input sanitizers
 src/utils/actionCardRenderer.ts       pure Canvas card renderer helpers
 src/utils/swapImpact.ts               pure simulator calculations
@@ -51,7 +53,7 @@ src/utils/fallbackEngine.ts           deterministic plan + grounded coach answer
 
 ### Data flow
 
-1. `App.tsx` is declarative; `useAirQualityPlan()` seeds `CITY_PRESETS[0]` (New Delhi) and calls `fetchTelemetry()` on mount.
+1. `main.tsx` wraps the declarative `App` in `ErrorBoundary`; `useAirQualityPlan()` seeds `CITY_PRESETS[0]` (New Delhi) and calls `fetchTelemetry()` on mount.
 2. Telemetry changes trigger `requestPlan()` with `city + rounded AQI + lifestyleHash` as a `sessionStorage` cache key.
 3. `/api/analyze` is a Netlify rewrite to the function. The function sanitises input, calls Gemini, validates/normalises the JSON, and merges any missing fields from the deterministic plan.
 4. If anything fails at any layer (no key, rate limit, offline, malformed model output), the frontend falls back locally. **The UI never shows an empty state.**
@@ -62,10 +64,10 @@ src/utils/fallbackEngine.ts           deterministic plan + grounded coach answer
 
 | Criterion | Implementation |
 | --- | --- |
-| **Code Quality** | Strict TypeScript (`strict: true`, zero `any`), flat ESLint config (`@eslint/js` + `typescript-eslint` + React hooks rules), explicit return types, centralised constants, small focused modules, pure utilities, zero lint/type/build warnings. |
+| **Code Quality** | Strict TypeScript (`strict: true`, zero `any`), flat ESLint config (`@eslint/js` + `typescript-eslint` + React hooks rules), shared `.prettierrc` formatting, explicit return types, centralised typed constants/static option arrays, small focused functions and pure utilities, `ErrorBoundary` crash containment, zero lint/type/build warnings. |
 | **Security** | Key only in the serverless runtime; `VITE_*` never used for secrets. POST-only function, 15 KB body limit, runtime guards with per-field bounds, prompt-injection framing, 12 s per-model timeout, `Cache-Control: no-store`, no stack traces in responses. `netlify.toml` sets X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, HSTS, COOP/COEP and a strict CSP (`default-src 'self'`, `connect-src` limited to self + Open-Meteo, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`). |
 | **Efficiency** | 10-minute `sessionStorage` cache for telemetry and plans (in-memory city search); AI plan cache keyed by city + rounded AQI + lifestyle hash; 350 ms debounced search; `AbortController` cleanup; SVG/CSS charts instead of chart libraries; no binary assets; ~224 KB JS / ~71 KB gzipped. |
-| **Testing** | Vitest suite covering AQI tier boundaries, cigarette math, safe-window detection, deterministic tailoring, honest-science checks, budget filtering, function hardening (405/413/400/fallback/four-model failover), service caching and network resilience, runtime validators, and React Testing Library integration, landmark/ARIA and focus-management tests. |
+| **Testing** | 99 Vitest tests across 11 suites: AQI tier boundaries, cigarette math, safe-window detection, deterministic tailoring, honest-science checks, budget filtering, function hardening (405/413/400/fallback/four-model failover), service caching and network resilience, runtime validators, hook lifecycle/caching/recovery, pure renderer and swap-impact math, `ErrorBoundary` fallback/retry, and React Testing Library integration, landmark/ARIA and focus-management tests. GitHub Actions CI runs lint → typecheck → test → build on every push and PR to `main`. |
 | **Accessibility** | Skip link; semantic `header`/`main`/`nav`/`section`/`article`/`footer`; `aria-live` regions; `aria-pressed`, `aria-expanded`, `aria-selected`, `role="switch"`, `role="meter"`, `role="progressbar"`; keyboard-operable combobox and tabs; SVG chart plus screen-reader table; text + icon + label for every colour state; `aria-hidden` on decorative icons; shared focus trap, Escape handling and focus restoration in both dialogs; high-contrast `:focus-visible`; `prefers-reduced-motion` support; 44 px touch targets. |
 | **Problem Statement** | All four modules, five Indian presets, live pollutant diagnostics, winter-inversion explainer, family/RWA modes, budget tiers, quantified impact badges, Air Coach and PNG action card are implemented. |
 
@@ -85,6 +87,8 @@ npm test                    # full Vitest suite, exits 0
 npm run build               # typecheck + production bundle, exits 0
 npm run preview             # preview dist/
 ```
+
+The same four verification commands run automatically in `.github/workflows/ci.yml` on every push and pull request targeting `main`. Formatting is governed by the committed `.prettierrc` (single quotes, semicolons, trailing commas, 100-column width).
 
 Without `GEMINI_API_KEY`, the app runs entirely on the deterministic telemetry engine — ideal for offline judging.
 
@@ -110,7 +114,7 @@ No other services, databases or paid APIs are required.
 
 ## 6. Repository size
 
-No binary assets, no heavy UI kits, no browser-automation dependencies. Tracked source (excluding `node_modules/`, `dist/`, `.netlify/`, `coverage/`) is well under **1 MB**, comfortably below the < 10 MB Hack2skill limit.
+No binary assets, no heavy UI kits, no browser-automation dependencies. Tracked source (excluding `node_modules/`, `dist/`, `.netlify/`, `coverage/`) stays under **500 KB**, comfortably below the < 10 MB Hack2skill limit. CI artefacts and local environment files are ignored via `.gitignore`.
 
 ---
 
@@ -128,16 +132,18 @@ No binary assets, no heavy UI kits, no browser-automation dependencies. Tracked 
 
 ```text
 netlify/functions/analyze.ts   secure Gemini proxy + validation + fallback
-src/components/                accessible UI components
-src/constants/                 typed AQI bands, limits, presets and layout constants
+src/components/                accessible UI components (including ErrorBoundary)
+src/constants/                 typed AQI bands, limits, presets, static option arrays and card theme
 src/hooks/                     plan orchestration + shared dialog focus management
 src/services/                  Open-Meteo client + resilient AI client
 src/types/airQuality.ts        strict shared interfaces
-src/utils/                     validators, AQI math, fallback engine, card renderer
+src/utils/                     validators, AQI math, fallback engine, card renderer, swap impact
 src/App.tsx                    declarative composition root
-tests/                         unit, integration, hardening and accessibility tests
+tests/                         99 unit, hook, renderer, integration, hardening and a11y tests
 netlify.toml                   build, rewrites, security headers
 eslint.config.js               flat ESLint config (TypeScript + React hooks)
+.prettierrc                    committed formatting rules
+.github/workflows/ci.yml       lint → typecheck → test → build on every push/PR
 ```
 
 Built for PromptWars Virtual Challenge 06 — fast to judge, safe to deploy, useful in real life.

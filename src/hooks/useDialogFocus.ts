@@ -50,6 +50,25 @@ export function trapDialogFocus(event: ReactKeyboardEvent<HTMLElement>, containe
 }
 
 /**
+ * Close the active dialog when the user presses Escape anywhere in the document.
+ * @param open - Whether the dialog is currently rendered.
+ * @param onClose - Callback that dismisses the dialog.
+ * @returns Nothing.
+ */
+function useEscapeKey(open: boolean, onClose: () => void): void {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+}
+
+/**
  * Manage dialog focus, Escape handling and focus restoration.
  * @param options - Dialog refs, open state and close callback.
  * @returns A `keydown` handler to attach to the dialog container for Tab trapping.
@@ -62,6 +81,7 @@ export function useDialogFocus({
   focusDelayMs = 20,
 }: DialogFocusOptions): (event: ReactKeyboardEvent<HTMLElement>) => void {
   const openerRef = useRef<HTMLElement | null>(null);
+  useEscapeKey(open, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -71,19 +91,11 @@ export function useDialogFocus({
       focusDelayMs === 0 ? null : window.setTimeout(() => target?.focus(), focusDelayMs);
     if (focusDelayMs === 0) target?.focus();
 
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
     return () => {
       if (focusTimer !== null) window.clearTimeout(focusTimer);
-      document.removeEventListener('keydown', onKeyDown);
       openerRef.current?.focus();
     };
-  }, [open, onClose, containerRef, initialFocusRef, focusDelayMs]);
+  }, [open, containerRef, initialFocusRef, focusDelayMs]);
 
   return useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => trapDialogFocus(event, containerRef.current),

@@ -5,7 +5,23 @@
  * one `as const` module removes magic numbers from the UI, the services and the
  * serverless function without changing any runtime behaviour.
  */
-import type { AqiBand, City } from '../types/airQuality';
+import type {
+  AiPlan,
+  AqiBand,
+  BudgetTier,
+  City,
+  CommuteMode,
+  HackTier,
+  HomeSetup,
+  RoutinePhase,
+  Vulnerability,
+} from '../types/airQuality';
+
+/** A reusable labelled choice rendered by the lifestyle configurator. */
+export interface ChipOption<T extends string> {
+  value: T;
+  label: string;
+}
 
 /** US EPA AQI bands with colour-blind-safe text labels and icons. */
 export const AQI_BANDS: readonly AqiBand[] = [
@@ -240,3 +256,81 @@ export const CAR_CO2_KG_PER_DAY = 4.6;
 export const SEVERITY_SCALE = { base: 0.65, divisor: 220, min: 0.7, max: 1.35 } as const;
 /** Emissions scaling used by the sustainable swap simulator. */
 export const EMISSIONS_SCALE = { base: 0.7, divisor: 260, min: 0.8, max: 1.6, communityBoost: 1.8 } as const;
+
+/** Human-readable labels for the three possible plan sources. */
+export const SOURCE_LABELS: Record<AiPlan['source'], string> = {
+  gemini: 'Gemini 2.5 Flash',
+  'telemetry-engine': 'Telemetry engine',
+  'client-fallback': 'Offline telemetry engine',
+};
+
+/** Suggested questions offered by the grounded Air Coach drawer. */
+export const AIR_COACH_SUGGESTIONS: readonly string[] = [
+  'When should I open the windows today?',
+  'Is an N95 mask enough for my morning walk?',
+  'Do indoor plants help with smog?',
+  'How should I set up a HEPA purifier?',
+];
+
+/** Indoor-hack filter tabs in their canonical display order. */
+export const INDOOR_HACK_TABS: readonly { tier: HackTier; label: string }[] = [
+  { tier: 'zero-cost', label: 'Zero-Cost Habits' },
+  { tier: 'low-cost', label: 'Low-Cost DIY' },
+  { tier: 'appliance', label: 'Appliance Optimization' },
+];
+
+/** Vulnerability chips shown in the lifestyle configurator. */
+export const VULNERABILITY_OPTIONS: readonly ChipOption<Vulnerability>[] = [
+  { value: 'young-children', label: 'Young children' },
+  { value: 'elderly', label: 'Elderly / seniors' },
+  { value: 'asthma', label: 'Asthma / respiratory' },
+  { value: 'pregnant', label: 'Pregnant member' },
+  { value: 'outdoor-worker', label: 'Outdoor worker / runner' },
+  { value: 'healthy-adults', label: 'Healthy adults' },
+];
+
+/** Commute chips shown in the lifestyle configurator. */
+export const COMMUTE_OPTIONS: readonly ChipOption<CommuteMode>[] = [
+  { value: 'two-wheeler', label: 'Two-wheeler / walk' },
+  { value: 'transit', label: 'Metro / bus' },
+  { value: 'car', label: 'Private car' },
+  { value: 'home', label: 'Work / study from home' },
+];
+
+/** Home-setup chips shown in the lifestyle configurator. */
+export const HOME_OPTIONS: readonly ChipOption<HomeSetup>[] = [
+  { value: 'closed-apartment', label: 'Closed apartment' },
+  { value: 'cross-ventilated', label: 'Cross-ventilated flat' },
+  { value: 'gas-induction', label: 'Gas / induction' },
+  { value: 'solid-fuel', label: 'Solid fuel / DG backup' },
+];
+
+/** Budget chips shown in the lifestyle configurator. */
+export const BUDGET_OPTIONS: readonly ChipOption<BudgetTier>[] = [
+  { value: 'all', label: 'All tiers' },
+  { value: 'zero-cost', label: 'Zero-cost (₹0)' },
+  { value: 'low-cost', label: 'Low-cost (< ₹1,500)' },
+  { value: 'appliance', label: 'Smart appliances' },
+];
+
+/** Left-border accent classes keyed by routine phase. */
+export const PHASE_ACCENT: Record<RoutinePhase, string> = {
+  'early-morning': 'border-l-amber-500',
+  midday: 'border-l-emerald-600',
+  'evening-peak': 'border-l-rose-700',
+  'night-recovery': 'border-l-indigo-600',
+};
+
+/** Static copy for the five pollutant metric cards; live values are injected by the banner. */
+export const POLLUTANT_METRICS: readonly {
+  key: 'pm25' | 'pm10' | 'nitrogenDioxide' | 'ozone' | 'carbonMonoxide';
+  label: string;
+  unit: string;
+  help: string;
+}[] = [
+  { key: 'pm25', label: 'PM2.5', unit: 'µg/m³', help: 'Fine particles — deepest lung penetration' },
+  { key: 'pm10', label: 'PM10', unit: 'µg/m³', help: 'Coarse dust and pollen' },
+  { key: 'nitrogenDioxide', label: 'NO₂', unit: 'µg/m³', help: 'Traffic and combustion gas' },
+  { key: 'ozone', label: 'O₃', unit: 'µg/m³', help: 'Secondary photochemical smog' },
+  { key: 'carbonMonoxide', label: 'CO', unit: 'µg/m³', help: 'Incomplete combustion' },
+];

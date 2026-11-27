@@ -1,6 +1,11 @@
 import { useMemo } from 'react';
 import { Activity, Cigarette, Lightbulb, RefreshCw, Wind } from 'lucide-react';
-import { CHART_COLORS, CHART_LAYOUT, CIGARETTE_PM25_PER_DAY } from '../constants/airQualityConstants';
+import {
+  CHART_COLORS,
+  CHART_LAYOUT,
+  CIGARETTE_PM25_PER_DAY,
+  POLLUTANT_METRICS,
+} from '../constants/airQualityConstants';
 import type { AqiBand, Telemetry } from '../types/airQuality';
 import {
   cigaretteEquivalent,
@@ -81,13 +86,12 @@ export default function TelemetryBanner({ telemetry, loading, error, onRetry }: 
   }
 
   const { current } = telemetry;
-  const metrics: Metric[] = [
-    { label: 'PM2.5', value: Math.round(current.pm25).toString(), unit: 'µg/m³', help: 'Fine particles — deepest lung penetration' },
-    { label: 'PM10', value: Math.round(current.pm10).toString(), unit: 'µg/m³', help: 'Coarse dust and pollen' },
-    { label: 'NO₂', value: Math.round(current.nitrogenDioxide).toString(), unit: 'µg/m³', help: 'Traffic and combustion gas' },
-    { label: 'O₃', value: Math.round(current.ozone).toString(), unit: 'µg/m³', help: 'Secondary photochemical smog' },
-    { label: 'CO', value: Math.round(current.carbonMonoxide).toString(), unit: 'µg/m³', help: 'Incomplete combustion' },
-  ];
+  const metrics: Metric[] = POLLUTANT_METRICS.map(({ key, label, unit, help }) => ({
+    label,
+    value: Math.round(current[key]).toString(),
+    unit,
+    help,
+  }));
   const values = telemetry.hourly.pm25;
   const maxValue = Math.max(1, ...values);
   const { width: chartWidth, height: chartHeight } = CHART_LAYOUT;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Send, X } from 'lucide-react';
-import { INPUT_LIMITS } from '../constants/airQualityConstants';
+import { AIR_COACH_SUGGESTIONS, INPUT_LIMITS } from '../constants/airQualityConstants';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import type { CoachMessage, LifestyleProfile, Telemetry } from '../types/airQuality';
 import { roundAqi } from '../utils/aqiMath';
@@ -12,13 +12,6 @@ interface AirCoachDrawerProps {
   telemetry: Telemetry | null;
   profile: LifestyleProfile;
 }
-
-const SUGGESTIONS = [
-  'When should I open the windows today?',
-  'Is an N95 mask enough for my morning walk?',
-  'Do indoor plants help with smog?',
-  'How should I set up a HEPA purifier?',
-];
 
 function greeting(telemetry: Telemetry | null): CoachMessage {
   return {
@@ -141,7 +134,7 @@ export default function AirCoachDrawer({ open, onClose, telemetry, profile }: Ai
 
         <div className="border-t border-slate-200 p-4">
           <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1">
-            {SUGGESTIONS.map((suggestion) => (
+            {AIR_COACH_SUGGESTIONS.map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"

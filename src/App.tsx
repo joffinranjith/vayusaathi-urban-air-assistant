@@ -1,5 +1,6 @@
 /** Declarative root component: all orchestration lives in `useAirQualityPlan`. */
 import { RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
+import { SOURCE_LABELS } from './constants/airQualityConstants';
 import Header from './components/Header';
 import LocationSelector from './components/LocationSelector';
 import TelemetryBanner from './components/TelemetryBanner';
@@ -12,12 +13,21 @@ import ImpactCardModal from './components/ImpactCardModal';
 import { useAirQualityPlan } from './hooks/useAirQualityPlan';
 import type { AiPlan } from './types/airQuality';
 
-/** Human-readable labels for the three possible plan sources. */
-const SOURCE_LABELS: Record<AiPlan['source'], string> = {
-  gemini: 'Gemini 2.5 Flash',
-  'telemetry-engine': 'Telemetry engine',
-  'client-fallback': 'Offline telemetry engine',
-};
+/**
+ * Describe the current plan state in one accessible, user-facing sentence.
+ * @param loading - Whether a plan is being generated.
+ * @param error - Safe plan error message, if any.
+ * @param plan - Current plan, if one has loaded.
+ * @returns A short status sentence with identical copy to the inline template.
+ */
+function planStatusText(loading: boolean, error: string, plan: AiPlan | null): string {
+  if (loading) return 'Synthesising your personalised plan…';
+  if (error) return `Plan error: ${error}`;
+  if (plan) {
+    return `${SOURCE_LABELS[plan.source]} plan ready for ${plan.cityName}.${plan.notice ? ` ${plan.notice}` : ''}`;
+  }
+  return 'Choose a city to generate your plan.';
+}
 
 /**
  * Render the accessible, single-page VayuSaathi workspace.
@@ -100,13 +110,7 @@ export default function App(): JSX.Element {
               Tailored plan status
             </h2>
             <p aria-live="polite" className="mt-1 text-sm text-slate-600">
-              {planLoading
-                ? 'Synthesising your personalised plan…'
-                : planError
-                  ? `Plan error: ${planError}`
-                  : plan
-                    ? `${SOURCE_LABELS[plan.source]} plan ready for ${plan.cityName}.${plan.notice ? ` ${plan.notice}` : ''}`
-                    : 'Choose a city to generate your plan.'}
+              {planStatusText(planLoading, planError, plan)}
             </p>
           </div>
           <button

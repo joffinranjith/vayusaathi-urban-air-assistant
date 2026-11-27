@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { CheckCircle2, Clock3, Sparkles } from 'lucide-react';
-import type { RoutinePhase, RoutineStep } from '../types/airQuality';
+import { PHASE_ACCENT } from '../constants/airQualityConstants';
+import type { RoutineStep } from '../types/airQuality';
 
 interface RoutineTimelineProps {
   steps: RoutineStep[];
@@ -8,13 +9,6 @@ interface RoutineTimelineProps {
   onToggle: (id: string) => void;
   sourceLabel: string;
 }
-
-const PHASE_ACCENT: Record<RoutinePhase, string> = {
-  'early-morning': 'border-l-amber-500',
-  midday: 'border-l-emerald-600',
-  'evening-peak': 'border-l-rose-700',
-  'night-recovery': 'border-l-indigo-600',
-};
 
 /**
  * Render the checkable, phase-ordered daily routine with live progress.

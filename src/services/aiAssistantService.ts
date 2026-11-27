@@ -27,6 +27,7 @@ import {
   isRoutineStep,
   isSustainableSwap,
   sanitizeTextInput,
+  textWithFallback,
 } from '../utils/validators';
 
 /**
@@ -99,7 +100,7 @@ function writeCachedPlan(key: string, plan: AiPlan): void {
  * @returns A bounded string.
  */
 function safeText(value: unknown, fallback: string, maxLength: number): string {
-  return sanitizeTextInput(value, maxLength) || fallback;
+  return textWithFallback(value, fallback, maxLength);
 }
 
 /**

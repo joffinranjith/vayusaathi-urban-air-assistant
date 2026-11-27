@@ -34,11 +34,13 @@ import {
   boundedNumber,
   boundedNumberArray,
   boundedStringArray,
+  enumValue,
   hasHackShape,
   hasRoutineShape,
   hasSwapShape,
   isRecord,
   sanitizeTextInput,
+  textWithFallback,
 } from '../../src/utils/validators';
 
 interface FunctionEvent {
@@ -80,17 +82,6 @@ const VULNERABILITIES = new Set<Vulnerability>(VULNERABILITY_TYPES);
 const COMMUTES = new Set<CommuteMode>(COMMUTE_TYPES);
 const HOME_SETUPS = new Set<string>(HOME_SETUP_TYPES);
 const BUDGETS = new Set<LifestyleProfile['budget']>(BUDGET_TYPES);
-
-/**
- * Narrow an untrusted string to a member of an allowed enum set.
- * @param value - Untrusted value.
- * @param allowed - Set of accepted values.
- * @param fallback - Value used when the input is not allowed.
- * @returns A permitted enum member.
- */
-function enumValue<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
-  return typeof value === 'string' && allowed.has(value as T) ? (value as T) : fallback;
-}
 
 /**
  * Parse and bound the lifestyle profile embedded in a request.
@@ -136,6 +127,21 @@ interface ValidRequest {
 }
 
 /**
+ * Parse the bounded hourly forecast embedded in a request.
+ * @param raw - Untrusted `hourly` object.
+ * @returns Time labels and PM2.5 values trimmed to a common length.
+ */
+function parseHourly(raw: unknown): { time: string[]; pm25: number[] } {
+  const hourly = isRecord(raw) ? raw : {};
+  const time = boundedStringArray(hourly.time, FORECAST_HOUR_LIMIT, INPUT_LIMITS.hourLabel, {
+    collapseWhitespace: true,
+  });
+  const pm25 = boundedNumberArray(hourly.pm25, FORECAST_HOUR_LIMIT);
+  const length = Math.min(time.length, pm25.length);
+  return { time: time.slice(0, length), pm25: pm25.slice(0, length) };
+}
+
+/**
  * Parse, sanitise and clamp a raw JSON body into safe request fields.
  * @param body - Raw request body string.
  * @returns A `ValidRequest`, or null when a required field is unusable.
@@ -150,12 +156,6 @@ function parseRequest(body: string): ValidRequest | null {
   const raw = isRecord(parsed) ? parsed : {};
   const cityName = sanitizeTextInput(raw.cityName, INPUT_LIMITS.cityName, { collapseWhitespace: true });
   if (!cityName) return null;
-  const hourlyRaw = isRecord(raw.hourly) ? raw.hourly : {};
-  const hourlyTime = boundedStringArray(hourlyRaw.time, FORECAST_HOUR_LIMIT, INPUT_LIMITS.hourLabel, {
-    collapseWhitespace: true,
-  });
-  const hourlyPm25 = boundedNumberArray(hourlyRaw.pm25, FORECAST_HOUR_LIMIT);
-  const hourlyLength = Math.min(hourlyTime.length, hourlyPm25.length);
   return {
     kind: raw.kind === 'coach' ? 'coach' : 'plan',
     cityName,
@@ -171,7 +171,7 @@ function parseRequest(body: string): ValidRequest | null {
     peakHours: boundedStringArray(raw.peakHours, REQUEST_LIMITS.peakHours, INPUT_LIMITS.hourLabel, {
       collapseWhitespace: true,
     }),
-    hourly: { time: hourlyTime.slice(0, hourlyLength), pm25: hourlyPm25.slice(0, hourlyLength) },
+    hourly: parseHourly(raw.hourly),
     profile: parseProfile(raw.profile),
     question: sanitizeTextInput(raw.question, INPUT_LIMITS.question, { collapseWhitespace: true }),
   };
@@ -347,7 +347,7 @@ async function callGemini(prompt: string, apiKey: string): Promise<unknown> {
  * @returns A safe string.
  */
 function toParsedText(value: unknown, fallback: string, maxLength: number): string {
-  return sanitizeTextInput(value, maxLength, { collapseWhitespace: true }) || fallback;
+  return textWithFallback(value, fallback, maxLength, { collapseWhitespace: true });
 }
 
 /**
@@ -399,45 +399,76 @@ function fallbackResponse(input: ValidRequest): FunctionResponse {
   return json(200, { ...fallbackPlan, source: 'telemetry-engine' });
 }
 
+/** Result of validating an incoming function event. */
+type RequestValidation =
+  | { ok: true; input: ValidRequest }
+  | { ok: false; response: FunctionResponse };
+
+/**
+ * Enforce method, encoding, size and payload rules before any AI work.
+ * @param event - Netlify function event.
+ * @returns Either a validated request or a ready-to-send safe error response.
+ */
+function validateHttpRequest(event: FunctionEvent): RequestValidation {
+  if (event.httpMethod !== 'POST') {
+    return { ok: false, response: json(405, { error: SAFE_ERRORS.postRequired }, { Allow: 'POST' }) };
+  }
+  if (event.isBase64Encoded) {
+    return { ok: false, response: json(400, { error: SAFE_ERRORS.invalidEncoding }) };
+  }
+  const body = event.body ?? '';
+  if (new TextEncoder().encode(body).byteLength >= MAX_BODY_BYTES) {
+    return { ok: false, response: json(413, { error: SAFE_ERRORS.bodyTooLarge }) };
+  }
+  const input = parseRequest(body);
+  if (!input) return { ok: false, response: json(400, { error: SAFE_ERRORS.invalidPayload }) };
+  return { ok: true, input };
+}
+
+/**
+ * Decide whether the environment provides a real, usable Gemini key.
+ * @param apiKey - Key read from the server-side environment.
+ * @returns True when the key is present and is not the documented placeholder.
+ */
+function hasUsableApiKey(apiKey: string | undefined): apiKey is string {
+  return Boolean(apiKey && apiKey.trim() !== '' && apiKey !== PLACEHOLDER_API_KEY);
+}
+
+/**
+ * Build the response for a validated request when Gemini is configured.
+ * @param input - Validated request.
+ * @param apiKey - Trimmed server-side API key.
+ * @returns A Gemini-sourced coach answer or a merged plan.
+ */
+async function aiResponse(input: ValidRequest, apiKey: string): Promise<FunctionResponse> {
+  const result = await callGemini(input.kind === 'coach' ? buildCoachPrompt(input) : buildPlanPrompt(input), apiKey);
+  if (input.kind === 'coach') {
+    const answer = toParsedText(isRecord(result) ? result.answer : '', '', INPUT_LIMITS.coachAnswer);
+    if (!answer) throw new Error('Gemini returned no answer');
+    return json(200, { source: 'gemini', answer });
+  }
+  const telemetry = toTelemetry(input);
+  return json(200, {
+    source: 'gemini',
+    plan: mergePlan(result, buildFallbackPlan(telemetry, input.profile)),
+  });
+}
+
 /**
  * Netlify function entry point for the secure, resilient AI proxy.
  * @param event - Netlify function event.
  * @returns A JSON response with safe headers and no environment details.
  */
 export const handler = async (event: FunctionEvent): Promise<FunctionResponse> => {
-  if (event.httpMethod !== 'POST') {
-    return json(405, { error: SAFE_ERRORS.postRequired }, { Allow: 'POST' });
-  }
-  if (event.isBase64Encoded) {
-    return json(400, { error: SAFE_ERRORS.invalidEncoding });
-  }
-  const body = event.body ?? '';
-  if (new TextEncoder().encode(body).byteLength >= MAX_BODY_BYTES) {
-    return json(413, { error: SAFE_ERRORS.bodyTooLarge });
-  }
-  const input = parseRequest(body);
-  if (!input) return json(400, { error: SAFE_ERRORS.invalidPayload });
+  const validation = validateHttpRequest(event);
+  if (!validation.ok) return validation.response;
 
+  const { input } = validation;
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim() === '' || apiKey === PLACEHOLDER_API_KEY) {
-    return fallbackResponse(input);
-  }
+  if (!hasUsableApiKey(apiKey)) return fallbackResponse(input);
 
   try {
-    const result = await callGemini(
-      input.kind === 'coach' ? buildCoachPrompt(input) : buildPlanPrompt(input),
-      apiKey.trim(),
-    );
-    if (input.kind === 'coach') {
-      const answer = toParsedText(isRecord(result) ? result.answer : '', '', INPUT_LIMITS.coachAnswer);
-      if (!answer) throw new Error('Gemini returned no answer');
-      return json(200, { source: 'gemini', answer });
-    }
-    const telemetry = toTelemetry(input);
-    return json(200, {
-      source: 'gemini',
-      plan: mergePlan(result, buildFallbackPlan(telemetry, input.profile)),
-    });
+    return await aiResponse(input, apiKey.trim());
   } catch {
     // Never break the judging experience: deterministic telemetry plan instead.
     return fallbackResponse(input);

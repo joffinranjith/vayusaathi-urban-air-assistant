@@ -50,40 +50,38 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong.';
 }
 
+/** Telemetry-facing slice of the workspace controller. */
+interface TelemetryState {
+  telemetry: Telemetry | null;
+  loading: boolean;
+  error: string;
+}
+
 /**
- * Own telemetry fetching, plan generation and all workspace UI state.
- * @returns A stable controller object for the declarative `App` component.
+ * Fetch cancellable telemetry for the selected city with loading/error state.
+ * @param city - Currently selected city.
+ * @returns Telemetry snapshot and its request status.
  */
-export function useAirQualityPlan(): AirQualityPlanController {
-  const [city, setCity] = useState<City>(CITY_PRESETS[0]);
+function useTelemetry(city: City): TelemetryState {
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
-  const [telemetryLoading, setTelemetryLoading] = useState(true);
-  const [telemetryError, setTelemetryError] = useState('');
-  const [profile, setProfile] = useState<LifestyleProfile>(DEFAULT_PROFILE);
-  const [plan, setPlan] = useState<AiPlan | null>(null);
-  const [planLoading, setPlanLoading] = useState(false);
-  const [planError, setPlanError] = useState('');
-  const [regeneration, setRegeneration] = useState(0);
-  const [completedIds, setCompletedIds] = useState<string[]>([]);
-  const [activeSwapIds, setActiveSwapIds] = useState<string[]>(INITIAL_SWAP_IDS);
-  const [coachOpen, setCoachOpen] = useState(false);
-  const [cardOpen, setCardOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setTelemetryLoading(true);
-    setTelemetryError('');
+    setLoading(true);
+    setError('');
     fetchTelemetry(city, controller.signal)
       .then((data) => {
         if (!active) return;
         setTelemetry(data);
-        setTelemetryLoading(false);
+        setLoading(false);
       })
-      .catch((error: unknown) => {
+      .catch((reason: unknown) => {
         if (!active || controller.signal.aborted) return;
-        setTelemetryError(describeError(error));
-        setTelemetryLoading(false);
+        setError(describeError(reason));
+        setLoading(false);
       });
     return () => {
       active = false;
@@ -91,29 +89,82 @@ export function useAirQualityPlan(): AirQualityPlanController {
     };
   }, [city]);
 
+  return { telemetry, loading, error };
+}
+
+/** Plan-facing slice of the workspace controller. */
+interface GeneratedPlanState {
+  plan: AiPlan | null;
+  loading: boolean;
+  error: string;
+}
+
+/**
+ * Generate a cancellable tailored plan whenever telemetry or lifestyle changes.
+ * @param telemetry - Current telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @param regeneration - Counter incremented by the retry/regenerate action.
+ * @param onStart - Stable callback that clears stale per-plan progress.
+ * @returns Generated plan and its request status.
+ */
+function useGeneratedPlan(
+  telemetry: Telemetry | null,
+  profile: LifestyleProfile,
+  regeneration: number,
+  onStart: () => void,
+): GeneratedPlanState {
+  const [plan, setPlan] = useState<AiPlan | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
   useEffect(() => {
     if (!telemetry) return;
     const controller = new AbortController();
     let active = true;
-    setPlanLoading(true);
-    setPlanError('');
-    setCompletedIds([]);
+    setLoading(true);
+    setError('');
+    onStart();
     requestPlan(telemetry, profile, controller.signal)
       .then((result) => {
         if (!active) return;
         setPlan(result);
-        setPlanLoading(false);
+        setLoading(false);
       })
-      .catch((error: unknown) => {
+      .catch((reason: unknown) => {
         if (!active || controller.signal.aborted) return;
-        setPlanError(describeError(error));
-        setPlanLoading(false);
+        setError(describeError(reason));
+        setLoading(false);
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [telemetry, profile, regeneration]);
+  }, [telemetry, profile, regeneration, onStart]);
+
+  return { plan, loading, error };
+}
+
+/**
+ * Own telemetry fetching, plan generation and all workspace UI state.
+ * @returns A stable controller object for the declarative `App` component.
+ */
+export function useAirQualityPlan(): AirQualityPlanController {
+  const [city, setCity] = useState<City>(CITY_PRESETS[0]);
+  const [profile, setProfile] = useState<LifestyleProfile>(DEFAULT_PROFILE);
+  const [regeneration, setRegeneration] = useState(0);
+  const [completedIds, setCompletedIds] = useState<string[]>([]);
+  const [activeSwapIds, setActiveSwapIds] = useState<string[]>(INITIAL_SWAP_IDS);
+  const [coachOpen, setCoachOpen] = useState(false);
+  const [cardOpen, setCardOpen] = useState(false);
+
+  const { telemetry, loading: telemetryLoading, error: telemetryError } = useTelemetry(city);
+  const resetCompleted = useCallback(() => setCompletedIds([]), []);
+  const { plan, loading: planLoading, error: planError } = useGeneratedPlan(
+    telemetry,
+    profile,
+    regeneration,
+    resetCompleted,
+  );
 
   const closeCoach = useCallback(() => setCoachOpen(false), []);
   const closeCard = useCallback(() => setCardOpen(false), []);

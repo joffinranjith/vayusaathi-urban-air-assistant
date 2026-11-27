@@ -1,19 +1,15 @@
-import type {
-  BudgetTier,
-  CommuteMode,
-  HomeSetup,
-  LifestyleProfile,
-  Vulnerability,
-} from '../types/airQuality';
+import {
+  BUDGET_OPTIONS,
+  COMMUTE_OPTIONS,
+  HOME_OPTIONS,
+  VULNERABILITY_OPTIONS,
+} from '../constants/airQualityConstants';
+import type { ChipOption } from '../constants/airQualityConstants';
+import type { HomeSetup, LifestyleProfile, Vulnerability } from '../types/airQuality';
 
 interface LifestyleConfiguratorProps {
   profile: LifestyleProfile;
   onChange: (profile: LifestyleProfile) => void;
-}
-
-interface ChipOption<T extends string> {
-  value: T;
-  label: string;
 }
 
 interface ChipGroupProps<T extends string> {
@@ -49,36 +45,6 @@ function ChipGroup<T extends string>({ legend, hint, options, selected, onToggle
     </fieldset>
   );
 }
-
-const VULNERABILITY_OPTIONS: readonly ChipOption<Vulnerability>[] = [
-  { value: 'young-children', label: 'Young children' },
-  { value: 'elderly', label: 'Elderly / seniors' },
-  { value: 'asthma', label: 'Asthma / respiratory' },
-  { value: 'pregnant', label: 'Pregnant member' },
-  { value: 'outdoor-worker', label: 'Outdoor worker / runner' },
-  { value: 'healthy-adults', label: 'Healthy adults' },
-];
-
-const COMMUTE_OPTIONS: readonly ChipOption<CommuteMode>[] = [
-  { value: 'two-wheeler', label: 'Two-wheeler / walk' },
-  { value: 'transit', label: 'Metro / bus' },
-  { value: 'car', label: 'Private car' },
-  { value: 'home', label: 'Work / study from home' },
-];
-
-const HOME_OPTIONS: readonly ChipOption<HomeSetup>[] = [
-  { value: 'closed-apartment', label: 'Closed apartment' },
-  { value: 'cross-ventilated', label: 'Cross-ventilated flat' },
-  { value: 'gas-induction', label: 'Gas / induction' },
-  { value: 'solid-fuel', label: 'Solid fuel / DG backup' },
-];
-
-const BUDGET_OPTIONS: readonly ChipOption<BudgetTier>[] = [
-  { value: 'all', label: 'All tiers' },
-  { value: 'zero-cost', label: 'Zero-cost (₹0)' },
-  { value: 'low-cost', label: 'Low-cost (< ₹1,500)' },
-  { value: 'appliance', label: 'Smart appliances' },
-];
 
 /**
  * Render vulnerability, commute, home and budget controls for the plan.
