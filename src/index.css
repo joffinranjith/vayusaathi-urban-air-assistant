@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply bg-slate-50 text-ink-900 antialiased;
+}
+
+/* High-contrast, consistent keyboard focus for every interactive element. */
+:focus-visible {
+  outline: 3px solid #0e7490;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: #bae6fd;
+  color: #0b1a2b;
+}
+
+@layer components {
+  .section-shell {
+    @apply rounded-2xl border border-slate-200 bg-white p-5 shadow-card sm:p-6;
+  }
+
+  .chip {
+    @apply inline-flex min-h-[44px] items-center justify-center rounded-full border px-3.5 py-2 text-sm font-medium transition-colors;
+  }
+
+  .chip-on {
+    @apply border-cyan-700 bg-cyan-700 text-white;
+  }
+
+  .chip-off {
+    @apply border-slate-300 bg-white text-slate-700 hover:border-cyan-600 hover:bg-cyan-50;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

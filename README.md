@@ -1,0 +1,133 @@
+# VayuSaathi — Urban Air Quality Assistant
+
+**PromptWars Virtual Challenge 06** · A free, instant, accessible GenAI assistant that helps families and residential communities navigate severe winter smog with **quantified, personalised action**.
+
+> Live air → household context → low-emission routine, indoor-air hacks and community swaps → every recommendation states its direct, quantified impact.
+
+---
+
+## 1. Problem statement & product vision
+
+Winter smog in Indian cities is a daily health emergency. Families know the air is bad but do not know **what to do at which hour**, **what it actually changes**, or **what is affordable**. RWA communities need source-control actions that protect every household nearby.
+
+VayuSaathi solves this with:
+
+- **Zero-friction judging:** loads New Delhi live data immediately, no login, no onboarding, no API key.
+- **One-click city presets** for New Delhi, Gurugram, Kolkata, Mumbai and Bengaluru, plus debounced global city search and browser geolocation.
+- **Live Open-Meteo telemetry:** US AQI, PM2.5, PM10, NO₂, O₃, CO and a 24-hour PM2.5 forecast.
+- **A resilient hybrid AI engine:** Gemini 2.5 Flash through a secure Netlify Function when `GEMINI_API_KEY` is set; a deterministic, telemetry-driven engine otherwise. Both paths return the same strictly structured schema.
+- **Quantified impact on everything:** exposure-reduction percentages on routine steps, indoor PM2.5 drop and ₹ cost on hacks, grams of PM2.5 and kg of CO₂ prevented on swaps.
+- **Shareable output:** an HTML5 Canvas-generated 1800×1120 PNG *Smog Action Card* downloaded entirely in the browser.
+
+---
+
+## 2. Architecture
+
+```text
+Browser (Vite + React 18 + TypeScript strict)
+├── Header / skip link / scope switch
+├── LocationSelector ──► Open-Meteo Geocoding API (debounced 350 ms)
+├── TelemetryBanner  ──► Open-Meteo Air Quality API (10-min session cache)
+├── LifestyleConfigurator ──► vulnerabilities, commute, home, budget
+├── RoutineTimeline / IndoorHacksPanel / SustainableSwaps (quantified UI)
+├── AirCoachDrawer ──► POST /api/analyze  { kind: "coach", ... }
+└── ImpactCardModal ──► canvas.toDataURL("image/png")
+
+Netlify Function: netlify/functions/analyze.ts
+├── POST-only, 15 KB body cap, control-character stripping, length/number clamps
+├── process.env.GEMINI_API_KEY (server-side only, header auth, 12 s timeout)
+├── Gemini 2.5 Flash with responseMimeType: "application/json"
+└── On missing key / upstream error ──► HTTP 200 { source: "telemetry-engine", ...plan }
+
+src/utils/
+├── aqiMath.ts       AQI bands, cigarette equivalent, cleanest/peak hours, inversion explainer
+└── fallbackEngine.ts deterministic plan + grounded coach answers using live numbers
+```
+
+### Data flow
+
+1. `App.tsx` seeds `CITY_PRESETS[0]` (New Delhi) and calls `fetchTelemetry()` on mount.
+2. Telemetry changes trigger `requestPlan()` with `city + rounded AQI + lifestyleHash` as a `sessionStorage` cache key.
+3. `/api/analyze` is a Netlify rewrite to the function. The function sanitises input, calls Gemini, validates/normalises the JSON, and merges any missing fields from the deterministic plan.
+4. If anything fails at any layer (no key, rate limit, offline, malformed model output), the frontend falls back locally. **The UI never shows an empty state.**
+
+---
+
+## 3. Evaluation-criteria alignment
+
+| Criterion | Implementation |
+| --- | --- |
+| **Code Quality** | Strict TypeScript (`strict: true`, zero `any`), small focused modules, shared domain types, pure utilities, `useMemo`/`useCallback`, no dead code, zero build warnings. |
+| **Security** | Key only in the serverless runtime; `VITE_*` never used for secrets. POST-only function, 15 KB body limit, control-character stripping, capped strings/arrays, bounded numbers, prompt-injection framing, 12 s upstream timeout, `Cache-Control: no-store`. `netlify.toml` sets X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, HSTS, COOP/COEP and a restrictive CSP. |
+| **Efficiency** | 10-minute `sessionStorage` cache for telemetry and city search (in-memory); AI plan cache keyed by city + rounded AQI + lifestyle hash; 350 ms debounced search; `AbortController` cleanup; SVG/CSS charts instead of chart libraries; no binary assets; ~220 KB JS / ~70 KB gzipped. |
+| **Testing** | 43 Vitest tests: AQI tier boundaries, cigarette math, safe-window detection, deterministic tailoring, honest-science checks, budget filtering, function hardening (405/413/400/fallback), and React Testing Library integration + landmark/ARIA tests. |
+| **Accessibility** | Skip link; semantic `header`/`main`/`nav`/`section`/`article`/`footer`; `aria-live` regions; `aria-pressed`, `aria-expanded`, `aria-selected`, `role="switch"`, `role="meter"`, `role="progressbar"`; keyboard-operable combobox and tabs; SVG chart plus screen-reader table; text + icon + label for every colour state; high-contrast `:focus-visible`; `prefers-reduced-motion` support; 44 px touch targets. |
+| **Problem Statement** | All four modules, five Indian presets, live pollutant diagnostics, winter-inversion explainer, family/RWA modes, budget tiers, quantified impact badges, Air Coach and PNG action card are implemented. |
+
+---
+
+## 4. Local setup
+
+Requirements: Node.js ≥ 18 (Node 20 recommended).
+
+```bash
+npm install
+cp .env.example .env        # optional: add your GEMINI_API_KEY
+npm run dev                 # http://localhost:5173
+npm test                    # 43 tests, exits 0
+npm run build               # strict typecheck + production bundle, exits 0
+npm run preview             # preview dist/
+```
+
+Without `GEMINI_API_KEY`, the app runs entirely on the deterministic telemetry engine — ideal for offline judging.
+
+### Environment variables
+
+| Variable | Required | Scope | Purpose |
+| --- | --- | --- | --- |
+| `GEMINI_API_KEY` | No | Netlify Function only | Enables Gemini 2.5 Flash. Never prefix with `VITE_` and never commit it. |
+
+---
+
+## 5. Netlify deployment
+
+1. Push this repository to GitHub.
+2. In Netlify, choose **Add new site → Import an existing project** and select the repo.
+3. Build settings are preconfigured in `netlify.toml`: `npm run build`, publish `dist`, functions in `netlify/functions`, Node 20.
+4. Optional: **Site configuration → Environment variables → Add** `GEMINI_API_KEY`.
+5. Deploy. `/api/analyze` is rewritten to `/.netlify/functions/analyze`; security headers apply to all routes.
+
+No other services, databases or paid APIs are required.
+
+---
+
+## 6. Repository size
+
+No binary assets, no heavy UI kits, no browser-automation dependencies. Tracked source (excluding `node_modules/`, `dist/`, `.netlify/`, `coverage/`) is well under **1 MB**, comfortably below the < 10 MB Hack2skill limit.
+
+---
+
+## 7. Science notes & limitations
+
+- The cigarette equivalent uses the commonly cited rough analogy **22 µg/m³ PM2.5 ≈ 1 cigarette/day**; it compares dose, not combustion method.
+- Open-Meteo air quality values are **model-based estimates**, not regulatory monitor readings. The UI states this explicitly.
+- Indoor PM2.5 reduction figures are planning estimates based on source-control and filtration literature; actual results depend on room size, leakage and filter fit.
+- Indoor plants can help with trace VOCs but **cannot control severe PM2.5** — the app says so in both the hacks panel and the Air Coach. Ozone generators and ionisers are deliberately excluded.
+- Nothing here is medical advice; sensitive users should follow local health department guidance.
+
+---
+
+## 8. Folder map
+
+```text
+netlify/functions/analyze.ts   secure Gemini proxy + validation + fallback
+src/components/                nine accessible UI components
+src/services/                  Open-Meteo client + resilient AI client
+src/types/airQuality.ts        strict shared interfaces
+src/utils/                     AQI math + deterministic recommendation engine
+src/App.tsx                    accessible orchestration + state
+tests/                         43 unit, integration and hardening tests
+netlify.toml                   build, rewrites, security headers
+```
+
+Built for PromptWars Virtual Challenge 06 — fast to judge, safe to deploy, useful in real life.
