@@ -15,7 +15,7 @@ VayuSaathi solves this with:
 - **Zero-friction judging:** loads New Delhi live data immediately, no login, no onboarding, no API key.
 - **One-click city presets** for New Delhi, Gurugram, Kolkata, Mumbai and Bengaluru, plus debounced global city search and browser geolocation.
 - **Live Open-Meteo telemetry:** US AQI, PM2.5, PM10, NO₂, O₃, CO and a 24-hour PM2.5 forecast.
-- **A resilient hybrid AI engine:** Gemini 2.5 Flash through a secure Netlify Function when `GEMINI_API_KEY` is set; a deterministic, telemetry-driven engine otherwise. Both paths return the same strictly structured schema.
+- **A resilient hybrid AI engine:** a serverless Gemini proxy with ordered multi-model failover (`gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.1-flash-lite`) when `GEMINI_API_KEY` is set; a deterministic, telemetry-driven engine otherwise. Every path returns the same strictly structured schema.
 - **Quantified impact on everything:** exposure-reduction percentages on routine steps, indoor PM2.5 drop and ₹ cost on hacks, grams of PM2.5 and kg of CO₂ prevented on swaps.
 - **Shareable output:** an HTML5 Canvas-generated 1800×1120 PNG *Smog Action Card* downloaded entirely in the browser.
 
@@ -34,19 +34,24 @@ Browser (Vite + React 18 + TypeScript strict)
 └── ImpactCardModal ──► canvas.toDataURL("image/png")
 
 Netlify Function: netlify/functions/analyze.ts
-├── POST-only, 15 KB body cap, control-character stripping, length/number clamps
-├── process.env.GEMINI_API_KEY (server-side only, header auth, 12 s timeout)
-├── Gemini 2.5 Flash with responseMimeType: "application/json"
+├── POST-only, 15 KB body cap, runtime guards for every string/array/number field
+├── process.env.GEMINI_API_KEY (server-side only, 12 s timeout per model)
+├── Gemini failover chain with responseMimeType: "application/json"
 └── On missing key / upstream error ──► HTTP 200 { source: "telemetry-engine", ...plan }
 
-src/utils/
-├── aqiMath.ts       AQI bands, cigarette equivalent, cleanest/peak hours, inversion explainer
-└── fallbackEngine.ts deterministic plan + grounded coach answers using live numbers
+src/constants/airQualityConstants.ts  typed AQI bands, limits, cache TTLs, city coordinates, card theme
+src/hooks/useAirQualityPlan.ts        all telemetry/plan state and cancellation logic
+src/hooks/useDialogFocus.ts           shared Escape, Tab trap and focus restoration
+src/utils/validators.ts               runtime type guards and input sanitizers
+src/utils/actionCardRenderer.ts       pure Canvas card renderer helpers
+src/utils/swapImpact.ts               pure simulator calculations
+src/utils/aqiMath.ts                  AQI classification, analogies, clean/peak hours, explainer
+src/utils/fallbackEngine.ts           deterministic plan + grounded coach answers using live numbers
 ```
 
 ### Data flow
 
-1. `App.tsx` seeds `CITY_PRESETS[0]` (New Delhi) and calls `fetchTelemetry()` on mount.
+1. `App.tsx` is declarative; `useAirQualityPlan()` seeds `CITY_PRESETS[0]` (New Delhi) and calls `fetchTelemetry()` on mount.
 2. Telemetry changes trigger `requestPlan()` with `city + rounded AQI + lifestyleHash` as a `sessionStorage` cache key.
 3. `/api/analyze` is a Netlify rewrite to the function. The function sanitises input, calls Gemini, validates/normalises the JSON, and merges any missing fields from the deterministic plan.
 4. If anything fails at any layer (no key, rate limit, offline, malformed model output), the frontend falls back locally. **The UI never shows an empty state.**
@@ -57,11 +62,11 @@ src/utils/
 
 | Criterion | Implementation |
 | --- | --- |
-| **Code Quality** | Strict TypeScript (`strict: true`, zero `any`), small focused modules, shared domain types, pure utilities, `useMemo`/`useCallback`, no dead code, zero build warnings. |
-| **Security** | Key only in the serverless runtime; `VITE_*` never used for secrets. POST-only function, 15 KB body limit, control-character stripping, capped strings/arrays, bounded numbers, prompt-injection framing, 12 s upstream timeout, `Cache-Control: no-store`. `netlify.toml` sets X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, HSTS, COOP/COEP and a restrictive CSP. |
-| **Efficiency** | 10-minute `sessionStorage` cache for telemetry and city search (in-memory); AI plan cache keyed by city + rounded AQI + lifestyle hash; 350 ms debounced search; `AbortController` cleanup; SVG/CSS charts instead of chart libraries; no binary assets; ~220 KB JS / ~70 KB gzipped. |
-| **Testing** | 43 Vitest tests: AQI tier boundaries, cigarette math, safe-window detection, deterministic tailoring, honest-science checks, budget filtering, function hardening (405/413/400/fallback), and React Testing Library integration + landmark/ARIA tests. |
-| **Accessibility** | Skip link; semantic `header`/`main`/`nav`/`section`/`article`/`footer`; `aria-live` regions; `aria-pressed`, `aria-expanded`, `aria-selected`, `role="switch"`, `role="meter"`, `role="progressbar"`; keyboard-operable combobox and tabs; SVG chart plus screen-reader table; text + icon + label for every colour state; high-contrast `:focus-visible`; `prefers-reduced-motion` support; 44 px touch targets. |
+| **Code Quality** | Strict TypeScript (`strict: true`, zero `any`), flat ESLint config (`@eslint/js` + `typescript-eslint` + React hooks rules), explicit return types, centralised constants, small focused modules, pure utilities, zero lint/type/build warnings. |
+| **Security** | Key only in the serverless runtime; `VITE_*` never used for secrets. POST-only function, 15 KB body limit, runtime guards with per-field bounds, prompt-injection framing, 12 s per-model timeout, `Cache-Control: no-store`, no stack traces in responses. `netlify.toml` sets X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, HSTS, COOP/COEP and a strict CSP (`default-src 'self'`, `connect-src` limited to self + Open-Meteo, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`). |
+| **Efficiency** | 10-minute `sessionStorage` cache for telemetry and plans (in-memory city search); AI plan cache keyed by city + rounded AQI + lifestyle hash; 350 ms debounced search; `AbortController` cleanup; SVG/CSS charts instead of chart libraries; no binary assets; ~224 KB JS / ~71 KB gzipped. |
+| **Testing** | Vitest suite covering AQI tier boundaries, cigarette math, safe-window detection, deterministic tailoring, honest-science checks, budget filtering, function hardening (405/413/400/fallback/four-model failover), service caching and network resilience, runtime validators, and React Testing Library integration, landmark/ARIA and focus-management tests. |
+| **Accessibility** | Skip link; semantic `header`/`main`/`nav`/`section`/`article`/`footer`; `aria-live` regions; `aria-pressed`, `aria-expanded`, `aria-selected`, `role="switch"`, `role="meter"`, `role="progressbar"`; keyboard-operable combobox and tabs; SVG chart plus screen-reader table; text + icon + label for every colour state; `aria-hidden` on decorative icons; shared focus trap, Escape handling and focus restoration in both dialogs; high-contrast `:focus-visible`; `prefers-reduced-motion` support; 44 px touch targets. |
 | **Problem Statement** | All four modules, five Indian presets, live pollutant diagnostics, winter-inversion explainer, family/RWA modes, budget tiers, quantified impact badges, Air Coach and PNG action card are implemented. |
 
 ---
@@ -74,8 +79,10 @@ Requirements: Node.js ≥ 18 (Node 20 recommended).
 npm install
 cp .env.example .env        # optional: add your GEMINI_API_KEY
 npm run dev                 # http://localhost:5173
-npm test                    # 43 tests, exits 0
-npm run build               # strict typecheck + production bundle, exits 0
+npm run lint                # ESLint (flat config), exits 0
+npm run typecheck           # strict TypeScript, exits 0
+npm test                    # full Vitest suite, exits 0
+npm run build               # typecheck + production bundle, exits 0
 npm run preview             # preview dist/
 ```
 
@@ -85,7 +92,7 @@ Without `GEMINI_API_KEY`, the app runs entirely on the deterministic telemetry e
 
 | Variable | Required | Scope | Purpose |
 | --- | --- | --- | --- |
-| `GEMINI_API_KEY` | No | Netlify Function only | Enables Gemini 2.5 Flash. Never prefix with `VITE_` and never commit it. |
+| `GEMINI_API_KEY` | No | Netlify Function only | Enables the ordered Gemini failover chain (`gemini-3.8-flash` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.1-flash-lite`). Never prefix with `VITE_` and never commit it. |
 
 ---
 
@@ -121,13 +128,16 @@ No binary assets, no heavy UI kits, no browser-automation dependencies. Tracked 
 
 ```text
 netlify/functions/analyze.ts   secure Gemini proxy + validation + fallback
-src/components/                nine accessible UI components
+src/components/                accessible UI components
+src/constants/                 typed AQI bands, limits, presets and layout constants
+src/hooks/                     plan orchestration + shared dialog focus management
 src/services/                  Open-Meteo client + resilient AI client
 src/types/airQuality.ts        strict shared interfaces
-src/utils/                     AQI math + deterministic recommendation engine
-src/App.tsx                    accessible orchestration + state
-tests/                         43 unit, integration and hardening tests
+src/utils/                     validators, AQI math, fallback engine, card renderer
+src/App.tsx                    declarative composition root
+tests/                         unit, integration, hardening and accessibility tests
 netlify.toml                   build, rewrites, security headers
+eslint.config.js               flat ESLint config (TypeScript + React hooks)
 ```
 
 Built for PromptWars Virtual Challenge 06 — fast to judge, safe to deploy, useful in real life.

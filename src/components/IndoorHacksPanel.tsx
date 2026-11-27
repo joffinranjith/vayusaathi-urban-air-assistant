@@ -13,6 +13,11 @@ const TABS: readonly { tier: HackTier; label: string }[] = [
   { tier: 'appliance', label: 'Appliance Optimization' },
 ];
 
+/**
+ * Render budget-filtered indoor hacks in an accessible tab set.
+ * @param props - Filtered hack list for the current plan.
+ * @returns The indoor hacks section.
+ */
 export default function IndoorHacksPanel({ hacks }: IndoorHacksPanelProps): JSX.Element {
   const [active, setActive] = useState<HackTier>('zero-cost');
   const visible = hacks.filter((hack) => hack.tier === active);

@@ -16,6 +16,11 @@ const PHASE_ACCENT: Record<RoutinePhase, string> = {
   'night-recovery': 'border-l-indigo-600',
 };
 
+/**
+ * Render the checkable, phase-ordered daily routine with live progress.
+ * @param props - Routine steps, completed ids, toggle callback and source label.
+ * @returns The routine timeline section.
+ */
 export default function RoutineTimeline({ steps, completedIds, onToggle, sourceLabel }: RoutineTimelineProps): JSX.Element {
   const completed = steps.filter((step) => completedIds.includes(step.id));
   const achievedReduction = useMemo(() => {

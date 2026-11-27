@@ -1,93 +1,74 @@
+/**
+ * Pure air-quality mathematics: band classification, exposure analogies,
+ * forecast-window selection and plain-language telemetry explanations.
+ */
+import {
+  AQI_BANDS,
+  CIGARETTE_PM25_PER_DAY,
+  DEFAULT_WINDOW_COUNT,
+  HOURS_PER_HALF_DAY,
+  MIN_CIGARETTE_EQUIVALENT,
+  WINTER_MONTHS,
+} from '../constants/airQualityConstants';
 import type { AqiBand, AqiTier, HourlyForecast, Telemetry } from '../types/airQuality';
 
-/** US EPA AQI bands with colour-blind-safe text labels and icons. */
-export const AQI_BANDS: readonly AqiBand[] = [
-  {
-    tier: 'good',
-    label: 'Good',
-    icon: '✓',
-    min: 0,
-    max: 50,
-    badgeClass: 'bg-emerald-50 text-emerald-900 ring-emerald-600',
-    barClass: 'bg-emerald-600',
-    guidance: 'Air quality is satisfactory. Outdoor activity can continue as normal.',
-  },
-  {
-    tier: 'moderate',
-    label: 'Moderate',
-    icon: '•',
-    min: 51,
-    max: 100,
-    badgeClass: 'bg-lime-50 text-lime-950 ring-lime-700',
-    barClass: 'bg-lime-600',
-    guidance: 'Acceptable for most people; unusually sensitive people should limit long outdoor exertion.',
-  },
-  {
-    tier: 'sensitive',
-    label: 'Unhealthy for Sensitive Groups',
-    icon: '!',
-    min: 101,
-    max: 150,
-    badgeClass: 'bg-amber-50 text-amber-950 ring-amber-700',
-    barClass: 'bg-amber-600',
-    guidance: 'Children, older adults and people with breathing problems should reduce prolonged outdoor exertion.',
-  },
-  {
-    tier: 'unhealthy',
-    label: 'Unhealthy',
-    icon: '!!',
-    min: 151,
-    max: 200,
-    badgeClass: 'bg-orange-50 text-orange-950 ring-orange-700',
-    barClass: 'bg-orange-600',
-    guidance: 'Everyone should reduce time outdoors; keep windows closed and run filtration.',
-  },
-  {
-    tier: 'very-unhealthy',
-    label: 'Very Unhealthy',
-    icon: '!!!',
-    min: 201,
-    max: 300,
-    badgeClass: 'bg-rose-50 text-rose-950 ring-rose-700',
-    barClass: 'bg-rose-700',
-    guidance: 'Health alert: avoid outdoor exertion, seal windows and use clean-air rooms.',
-  },
-  {
-    tier: 'hazardous',
-    label: 'Hazardous',
-    icon: '☠',
-    min: 301,
-    max: Number.POSITIVE_INFINITY,
-    badgeClass: 'bg-fuchsia-50 text-fuchsia-950 ring-fuchsia-800',
-    barClass: 'bg-fuchsia-800',
-    guidance: 'Emergency conditions: stay indoors, filter air, and avoid all non-essential travel.',
-  },
-] as const;
+/** Re-exported for backwards compatibility with existing imports and tests. */
+export { AQI_BANDS };
 
+/**
+ * Classify a US AQI value into its EPA band.
+ * @param aqi - Raw AQI value (negative and non-finite values clamp to Good).
+ * @returns The matching `AqiBand` descriptor.
+ */
 export function classifyAqi(aqi: number): AqiBand {
   const safeAqi = Number.isFinite(aqi) ? Math.max(0, aqi) : 0;
   const band = AQI_BANDS.find((entry) => safeAqi >= entry.min && safeAqi <= entry.max);
   return band ?? AQI_BANDS[AQI_BANDS.length - 1];
 }
 
+/**
+ * Get only the tier identifier for an AQI value.
+ * @param aqi - Raw AQI value.
+ * @returns The corresponding tier.
+ */
 export function tierFromAqi(aqi: number): AqiTier {
   return classifyAqi(aqi).tier;
 }
 
-/** Commonly cited rough equivalence: ~22 µg/m³ PM2.5 ≈ one cigarette per day. */
+/**
+ * Common rough equivalence: ~22 µg/m³ PM2.5 ≈ one cigarette per day.
+ * @param pm25 - PM2.5 concentration in µg/m³.
+ * @returns A positive, one-decimal cigarette-equivalent dose.
+ */
 export function cigaretteEquivalent(pm25: number): number {
   const safePm25 = Number.isFinite(pm25) ? Math.max(0, pm25) : 0;
-  return Math.max(0.1, Number((safePm25 / 22).toFixed(1)));
+  return Math.max(
+    MIN_CIGARETTE_EQUIVALENT,
+    Number((safePm25 / CIGARETTE_PM25_PER_DAY).toFixed(1)),
+  );
 }
 
+/**
+ * Round an AQI value, treating non-finite input as zero.
+ * @param aqi - Raw AQI value.
+ * @returns A finite integer AQI.
+ */
 export function roundAqi(aqi: number): number {
   return Math.round(Number.isFinite(aqi) ? aqi : 0);
 }
 
+/**
+ * Clamp a number to a closed interval.
+ * @param value - Input number.
+ * @param min - Lower bound.
+ * @param max - Upper bound.
+ * @returns The bounded number.
+ */
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** A forecast hour paired with its human-readable label. */
 export interface HourWindow {
   index: number;
   time: string;
@@ -95,8 +76,13 @@ export interface HourWindow {
   label: string;
 }
 
-/** Indices of the N cleanest hours, sorted chronologically (not by pollution). */
-export function findSafeWindows(values: readonly number[], count = 3): number[] {
+/**
+ * Indices of the N cleanest hours, sorted chronologically (not by pollution).
+ * @param values - Hourly PM2.5 series.
+ * @param count - Number of windows to return.
+ * @returns Chronologically sorted indices of the cleanest hours.
+ */
+export function findSafeWindows(values: readonly number[], count = DEFAULT_WINDOW_COUNT): number[] {
   const withIndex = values
     .map((value, index) => ({ value: Number.isFinite(value) ? value : Number.POSITIVE_INFINITY, index }))
     .sort((a, b) => a.value - b.value || a.index - b.index)
@@ -105,8 +91,13 @@ export function findSafeWindows(values: readonly number[], count = 3): number[] 
   return withIndex.sort((a, b) => a - b);
 }
 
-/** Indices of the N most polluted hours, sorted chronologically. */
-export function findPeakHours(values: readonly number[], count = 3): number[] {
+/**
+ * Indices of the N most polluted hours, sorted chronologically.
+ * @param values - Hourly PM2.5 series.
+ * @param count - Number of windows to return.
+ * @returns Chronologically sorted indices of the peak hours.
+ */
+export function findPeakHours(values: readonly number[], count = DEFAULT_WINDOW_COUNT): number[] {
   const withIndex = values
     .map((value, index) => ({ value: Number.isFinite(value) ? value : -1, index }))
     .sort((a, b) => b.value - a.value || a.index - b.index)
@@ -115,16 +106,27 @@ export function findPeakHours(values: readonly number[], count = 3): number[] {
   return withIndex.sort((a, b) => a - b);
 }
 
+/**
+ * Convert a local ISO-like hour string into a 12-hour label.
+ * @param isoLocal - Timestamp containing an `HH` hour component.
+ * @returns A label such as `7 AM`.
+ */
 export function labelHour(isoLocal: string): string {
   const match = /T(\d{2}):?\d{0,2}/.exec(isoLocal);
   if (!match) return isoLocal;
   const hour = Number(match[1]);
-  const suffix = hour >= 12 ? 'PM' : 'AM';
-  const display = hour % 12 === 0 ? 12 : hour % 12;
+  const suffix = hour >= HOURS_PER_HALF_DAY ? 'PM' : 'AM';
+  const display = hour % HOURS_PER_HALF_DAY === 0 ? HOURS_PER_HALF_DAY : hour % HOURS_PER_HALF_DAY;
   return `${display} ${suffix}`;
 }
 
-export function findLowestHours(forecast: HourlyForecast, count = 3): HourWindow[] {
+/**
+ * Map the cleanest forecast indices to `HourWindow` records.
+ * @param forecast - Hourly forecast series.
+ * @param count - Number of windows to return.
+ * @returns Cleanest hours in chronological order.
+ */
+export function findLowestHours(forecast: HourlyForecast, count = DEFAULT_WINDOW_COUNT): HourWindow[] {
   return findSafeWindows(forecast.pm25, count).map((index) => ({
     index,
     time: forecast.time[index] ?? '',
@@ -133,7 +135,13 @@ export function findLowestHours(forecast: HourlyForecast, count = 3): HourWindow
   }));
 }
 
-export function findHighestHours(forecast: HourlyForecast, count = 3): HourWindow[] {
+/**
+ * Map the most polluted forecast indices to `HourWindow` records.
+ * @param forecast - Hourly forecast series.
+ * @param count - Number of windows to return.
+ * @returns Peak hours in chronological order.
+ */
+export function findHighestHours(forecast: HourlyForecast, count = DEFAULT_WINDOW_COUNT): HourWindow[] {
   return findPeakHours(forecast.pm25, count).map((index) => ({
     index,
     time: forecast.time[index] ?? '',
@@ -142,6 +150,11 @@ export function findHighestHours(forecast: HourlyForecast, count = 3): HourWindo
   }));
 }
 
+/**
+ * Summarise cleanest and peak hours for screen readers and coach prompts.
+ * @param forecast - Hourly forecast series.
+ * @returns A concise, human-readable ventilation summary.
+ */
 export function safeWindowSummary(forecast: HourlyForecast): string {
   const low = findLowestHours(forecast);
   const high = findHighestHours(forecast, 1)[0];
@@ -155,6 +168,8 @@ export function safeWindowSummary(forecast: HourlyForecast): string {
  * Plain-language, locally grounded explanation of why today's air looks like this.
  * Winter smog in the Indo-Gangetic plain is dominated by a shallow boundary layer
  * (temperature inversion) plus weak wind and local combustion/traffic.
+ * @param telemetry - Live telemetry snapshot for the selected city.
+ * @returns A one-paragraph scientific explanation with local numbers.
  */
 export function describeConditions(telemetry: Telemetry): string {
   const { current, hourly, city } = telemetry;
@@ -162,9 +177,9 @@ export function describeConditions(telemetry: Telemetry): string {
   const low = findLowestHours(hourly, 1)[0];
   const high = findHighestHours(hourly, 1)[0];
   const pmRatio = current.pm25 > 0 ? (current.pm10 / current.pm25).toFixed(1) : 'n/a';
+  const month = new Date(telemetry.fetchedAt).getUTCMonth();
   const seasonNote =
-    new Date(telemetry.fetchedAt).getUTCMonth() >= 9 ||
-    new Date(telemetry.fetchedAt).getUTCMonth() <= 1
+    month >= WINTER_MONTHS.start || month <= WINTER_MONTHS.end
       ? 'During winter, a shallow boundary-layer temperature inversion acts like a lid over the city: cool air near the ground cannot rise, so smoke and exhaust stay trapped close to where families breathe.'
       : 'A shallow mixing layer and light winds can still trap pollutants near the ground, concentrating exhaust and dust in the breathing zone.';
   return `${seasonNote} In ${city.name}, measured PM2.5 is ${Math.round(

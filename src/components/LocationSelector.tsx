@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Crosshair, MapPin, Search, ShieldAlert } from 'lucide-react';
+import { GEOLOCATION_OPTIONS, SEARCH_DEBOUNCE_MS, SEARCH_MIN_QUERY_LENGTH } from '../constants/airQualityConstants';
 import type { City, Telemetry } from '../types/airQuality';
 import { CITY_PRESETS, cityFromCoordinates, formatUpdatedTime, searchCities } from '../services/airQualityApi';
 
@@ -12,6 +13,11 @@ interface LocationSelectorProps {
   onSelectCity: (city: City) => void;
 }
 
+/**
+ * Render city presets, debounced global search and one-click geolocation.
+ * @param props - Selected city, telemetry state and selection callback.
+ * @returns The location selector section.
+ */
 export default function LocationSelector({
   city,
   telemetry,
@@ -29,7 +35,7 @@ export default function LocationSelector({
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (trimmed.length < 2) {
+    if (trimmed.length < SEARCH_MIN_QUERY_LENGTH) {
       setResults([]);
       setSearchError('');
       return;
@@ -49,7 +55,7 @@ export default function LocationSelector({
           setResults([]);
           setSearchError('City search is offline right now. Use a preset below.');
         });
-    }, 350);
+    }, SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
@@ -86,7 +92,7 @@ export default function LocationSelector({
         setLocating(false);
         setSearchError('Location permission was denied. Choose a city below.');
       },
-      { timeout: 8000, maximumAge: 300000 },
+      GEOLOCATION_OPTIONS,
     );
   };
 

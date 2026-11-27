@@ -1,3 +1,13 @@
+/**
+ * Resilient AI client: `sessionStorage` caching, strict normalisation of model
+ * output and deterministic local fallback for every network failure.
+ */
+import {
+  ANALYZE_ENDPOINT,
+  FORECAST_HOUR_LIMIT,
+  INPUT_LIMITS,
+  PLAN_CACHE_PREFIX,
+} from '../constants/airQualityConstants';
 import type {
   AiPlan,
   AnalyzeRequest,
@@ -11,21 +21,19 @@ import type {
 } from '../types/airQuality';
 import { findHighestHours, findLowestHours, roundAqi } from '../utils/aqiMath';
 import { buildFallbackCoachAnswer, buildFallbackPlan } from '../utils/fallbackEngine';
+import {
+  isIndoorHack,
+  isRecord,
+  isRoutineStep,
+  isSustainableSwap,
+  sanitizeTextInput,
+} from '../utils/validators';
 
-const PLAN_CACHE_PREFIX = 'vayusaathi:plan:';
-const ANALYZE_ENDPOINT = '/api/analyze';
-
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function text(value: unknown, fallback: string, maxLength = 600): string {
-  if (typeof value !== 'string') return fallback;
-  const cleaned = value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
-  return cleaned.length > 0 ? cleaned.slice(0, maxLength) : fallback;
-}
-
-/** Stable, order-independent hash so equivalent lifestyle choices share a cached plan. */
+/**
+ * Stable, order-independent hash so equivalent lifestyle choices share a cached plan.
+ * @param profile - Current lifestyle profile.
+ * @returns A compact base-36 hash string.
+ */
 export function lifestyleHash(profile: LifestyleProfile): string {
   const canonical = [
     profile.mode,
@@ -42,21 +50,39 @@ export function lifestyleHash(profile: LifestyleProfile): string {
   return (hash >>> 0).toString(36);
 }
 
+/**
+ * Build a `sessionStorage` key from city, rounded AQI and lifestyle choices.
+ * @param telemetry - Current telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns A stable cache key.
+ */
 function planCacheKey(telemetry: Telemetry, profile: LifestyleProfile): string {
   return `${PLAN_CACHE_PREFIX}${telemetry.city.id}:${roundAqi(telemetry.current.usAqi)}:${lifestyleHash(profile)}`;
 }
 
+/**
+ * Read and validate a cached plan.
+ * @param key - Fully qualified cache key.
+ * @returns The cached plan, or null when absent or malformed.
+ */
 function readCachedPlan(key: string): AiPlan | null {
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as AiPlan;
-    return typeof parsed.summary === 'string' && Array.isArray(parsed.routine) ? parsed : null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || typeof parsed.summary !== 'string' || !Array.isArray(parsed.routine)) return null;
+    return parsed as unknown as AiPlan;
   } catch {
     return null;
   }
 }
 
+/**
+ * Persist a generated plan when storage is available.
+ * @param key - Fully qualified cache key.
+ * @param plan - Plan to cache.
+ * @returns Nothing.
+ */
 function writeCachedPlan(key: string, plan: AiPlan): void {
   try {
     sessionStorage.setItem(key, JSON.stringify(plan));
@@ -65,43 +91,49 @@ function writeCachedPlan(key: string, plan: AiPlan): void {
   }
 }
 
-function isRoutineStep(value: unknown): value is RoutineStep {
-  const item = record(value);
-  return (
-    typeof item.id === 'string' &&
-    typeof item.title === 'string' &&
-    typeof item.impact === 'string' &&
-    typeof item.exposureReductionPct === 'number'
-  );
+/**
+ * Apply a shared safe-text policy to a model-provided field.
+ * @param value - Untrusted field value.
+ * @param fallback - Value used when the field is missing or empty.
+ * @param maxLength - Maximum length.
+ * @returns A bounded string.
+ */
+function safeText(value: unknown, fallback: string, maxLength: number): string {
+  return sanitizeTextInput(value, maxLength) || fallback;
 }
 
-function isIndoorHack(value: unknown): value is IndoorHack {
-  const item = record(value);
-  return (
-    typeof item.id === 'string' &&
-    typeof item.title === 'string' &&
-    typeof item.costInr === 'number' &&
-    typeof item.pm25ReductionPct === 'number'
-  );
+/**
+ * Filter a model-provided array with a strict runtime guard.
+ * @param value - Untrusted array.
+ * @param guard - Type guard for each entry.
+ * @param fallback - Value used when no valid entries remain.
+ * @returns A validated array.
+ */
+function normalizeList<T>(value: unknown, guard: (entry: unknown) => entry is T, fallback: T[]): T[] {
+  const entries = Array.isArray(value) ? value.filter(guard) : [];
+  return entries.length > 0 ? entries : fallback;
 }
 
-function isSwap(value: unknown): value is SustainableSwap {
-  const item = record(value);
-  return (
-    typeof item.id === 'string' &&
-    typeof item.title === 'string' &&
-    typeof item.pm25GramsPerMonth === 'number' &&
-    typeof item.co2KgPerMonth === 'number'
-  );
-}
-
+/**
+ * Narrow an untrusted source identifier to a known `PlanSource`.
+ * @param value - Untrusted source.
+ * @param fallback - Source used for unknown values.
+ * @returns A valid plan source.
+ */
 function safeSource(value: unknown, fallback: PlanSource): PlanSource {
   return value === 'gemini' || value === 'telemetry-engine' || value === 'client-fallback'
     ? value
     : fallback;
 }
 
-/** Merge any valid upstream fields onto the deterministic plan so the UI never sees malformed JSON. */
+/**
+ * Merge valid upstream fields onto the deterministic plan so the UI never sees malformed JSON.
+ * @param payload - Parsed proxy response.
+ * @param telemetry - Current telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @param fallbackSource - Source attributed when the payload omits one.
+ * @returns A strictly shaped `AiPlan`.
+ */
 export function normalizePlan(
   payload: unknown,
   telemetry: Telemetry,
@@ -109,27 +141,29 @@ export function normalizePlan(
   fallbackSource: PlanSource = 'client-fallback',
 ): AiPlan {
   const base = buildFallbackPlan(telemetry, profile);
-  const raw = record(payload);
-  const nested = raw.plan !== undefined ? record(raw.plan) : raw;
+  const raw = isRecord(payload) ? payload : {};
+  // A present-but-invalid `plan` object falls back to empty fields, as before.
+  const nested = raw.plan !== undefined ? (isRecord(raw.plan) ? raw.plan : {}) : raw;
   const source = safeSource(raw.source ?? nested.source, fallbackSource);
-  const routine = Array.isArray(nested.routine)
-    ? (nested.routine.filter(isRoutineStep) as RoutineStep[])
-    : [];
-  const hacks = Array.isArray(nested.hacks) ? (nested.hacks.filter(isIndoorHack) as IndoorHack[]) : [];
-  const swaps = Array.isArray(nested.swaps) ? (nested.swaps.filter(isSwap) as SustainableSwap[]) : [];
   return {
     source,
-    cityName: text(nested.cityName, base.cityName, 80),
-    generatedAt: text(nested.generatedAt, base.generatedAt, 40),
-    summary: text(nested.summary, base.summary, 700),
-    conditionsInsight: text(nested.conditionsInsight, base.conditionsInsight, 1400),
-    routine: routine.length > 0 ? routine : base.routine,
-    hacks: hacks.length > 0 ? hacks : base.hacks,
-    swaps: swaps.length > 0 ? swaps : base.swaps,
-    notice: typeof nested.notice === 'string' ? text(nested.notice, '', 200) : base.notice,
+    cityName: safeText(nested.cityName, base.cityName, INPUT_LIMITS.cityName),
+    generatedAt: safeText(nested.generatedAt, base.generatedAt, INPUT_LIMITS.generatedAt),
+    summary: safeText(nested.summary, base.summary, INPUT_LIMITS.summary),
+    conditionsInsight: safeText(nested.conditionsInsight, base.conditionsInsight, INPUT_LIMITS.conditionsInsight),
+    routine: normalizeList<RoutineStep>(nested.routine, isRoutineStep, base.routine),
+    hacks: normalizeList<IndoorHack>(nested.hacks, isIndoorHack, base.hacks),
+    swaps: normalizeList<SustainableSwap>(nested.swaps, isSustainableSwap, base.swaps),
+    notice: typeof nested.notice === 'string' ? safeText(nested.notice, '', INPUT_LIMITS.notice) : base.notice,
   };
 }
 
+/**
+ * Build the sanitised `/api/analyze` request body.
+ * @param telemetry - Current telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns A bounded `AnalyzeRequest`.
+ */
 function buildRequest(telemetry: Telemetry, profile: LifestyleProfile): AnalyzeRequest {
   const lowest = findLowestHours(telemetry.hourly);
   const highest = findHighestHours(telemetry.hourly);
@@ -145,13 +179,20 @@ function buildRequest(telemetry: Telemetry, profile: LifestyleProfile): AnalyzeR
     safeHours: lowest.map((entry) => entry.time),
     peakHours: highest.map((entry) => entry.time),
     hourly: {
-      time: telemetry.hourly.time.slice(0, 24),
-      pm25: telemetry.hourly.pm25.slice(0, 24),
+      time: telemetry.hourly.time.slice(0, FORECAST_HOUR_LIMIT),
+      pm25: telemetry.hourly.pm25.slice(0, FORECAST_HOUR_LIMIT),
     },
     profile,
   };
 }
 
+/**
+ * Request a tailored plan, using the session cache and falling back offline.
+ * @param telemetry - Current telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @param signal - Optional abort signal.
+ * @returns A normalised plan from Gemini, cache or the telemetry engine.
+ */
 export async function requestPlan(
   telemetry: Telemetry,
   profile: LifestyleProfile,
@@ -175,22 +216,29 @@ export async function requestPlan(
     return plan;
   } catch (error) {
     if (signal?.aborted) throw error;
-    const plan: AiPlan = {
+    return {
       ...buildFallbackPlan(telemetry, profile),
       source: 'client-fallback',
       notice: 'Using offline telemetry engine — live server was unreachable.',
     };
-    return plan;
   }
 }
 
+/**
+ * Ask the Air Coach a grounded question, with a deterministic offline answer.
+ * @param question - Raw user question.
+ * @param telemetry - Current telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @param signal - Optional abort signal.
+ * @returns A coach response with its source attribution.
+ */
 export async function askCoach(
   question: string,
   telemetry: Telemetry,
   profile: LifestyleProfile,
   signal?: AbortSignal,
 ): Promise<CoachResponse> {
-  const cleanQuestion = question.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 500);
+  const cleanQuestion = sanitizeTextInput(question, INPUT_LIMITS.question);
   if (!cleanQuestion) return { source: 'client-fallback', answer: 'Please enter a question.' };
   const request: AnalyzeRequest = { ...buildRequest(telemetry, profile), kind: 'coach', question: cleanQuestion };
   try {
@@ -201,10 +249,10 @@ export async function askCoach(
       signal,
     });
     if (!response.ok) throw new Error(`Coach service returned ${response.status}.`);
-    const payload = record(await response.json());
-    const answer = text(payload.answer, '', 1400);
+    const payload: unknown = await response.json();
+    const answer = safeText(isRecord(payload) ? payload.answer : '', '', INPUT_LIMITS.coachAnswer);
     if (!answer) throw new Error('Empty coach answer.');
-    return { source: safeSource(payload.source, 'gemini'), answer };
+    return { source: safeSource(isRecord(payload) ? payload.source : undefined, 'gemini'), answer };
   } catch (error) {
     if (signal?.aborted) throw error;
     return {
@@ -214,6 +262,10 @@ export async function askCoach(
   }
 }
 
+/**
+ * Clear all cached plans from the current browser session.
+ * @returns Nothing.
+ */
 export function clearPlanCache(): void {
   try {
     const keys: string[] = [];

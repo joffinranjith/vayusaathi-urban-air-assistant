@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Bot, Send, X } from 'lucide-react';
+import { INPUT_LIMITS } from '../constants/airQualityConstants';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import type { CoachMessage, LifestyleProfile, Telemetry } from '../types/airQuality';
 import { roundAqi } from '../utils/aqiMath';
 import { askCoach } from '../services/aiAssistantService';
@@ -30,6 +31,11 @@ function greeting(telemetry: Telemetry | null): CoachMessage {
   };
 }
 
+/**
+ * Render the grounded Air Coach drawer with focus trapping and Escape-to-close.
+ * @param props - Open state, close callback, live telemetry and household profile.
+ * @returns The drawer, or null when closed.
+ */
 export default function AirCoachDrawer({ open, onClose, telemetry, profile }: AirCoachDrawerProps): JSX.Element | null {
   const [messages, setMessages] = useState<CoachMessage[]>(() => [greeting(telemetry)]);
   const [question, setQuestion] = useState('');
@@ -37,9 +43,14 @@ export default function AirCoachDrawer({ open, onClose, telemetry, profile }: Ai
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const lastCityRef = useRef(telemetry?.city.id ?? '');
+  const onPanelKeyDown = useDialogFocus({
+    open,
+    containerRef: panelRef,
+    initialFocusRef: inputRef,
+    onClose,
+  });
 
   useEffect(() => {
     const cityId = telemetry?.city.id ?? '';
@@ -49,27 +60,11 @@ export default function AirCoachDrawer({ open, onClose, telemetry, profile }: Ai
     }
   }, [telemetry]);
 
-  useEffect(() => {
-    if (!open) return;
-    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 20);
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open, onClose]);
-
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const send = useCallback(
     async (rawQuestion: string) => {
-      const clean = rawQuestion.trim().slice(0, 500);
+      const clean = rawQuestion.trim().slice(0, INPUT_LIMITS.question);
       if (!clean || !telemetry || busy) return;
       setBusy(true);
       setError('');
@@ -92,23 +87,6 @@ export default function AirCoachDrawer({ open, onClose, telemetry, profile }: Ai
     },
     [busy, profile, telemetry],
   );
-
-  const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
-    if (event.key !== 'Tab' || !panelRef.current) return;
-    const focusable = Array.from(
-      panelRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])'),
-    );
-    if (focusable.length === 0) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
 
   if (!open) return null;
 
@@ -134,7 +112,6 @@ export default function AirCoachDrawer({ open, onClose, telemetry, profile }: Ai
             </p>
           </div>
           <button
-            ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label="Close Air Coach"
@@ -192,7 +169,7 @@ export default function AirCoachDrawer({ open, onClose, telemetry, profile }: Ai
               ref={inputRef}
               value={question}
               onChange={(event) => setQuestion(event.target.value)}
-              maxLength={500}
+              maxLength={INPUT_LIMITS.question}
               placeholder="Ask about today's smog…"
               className="min-h-[44px] flex-1 rounded-xl border border-slate-300 px-3 text-sm"
             />

@@ -1,60 +1,45 @@
+/**
+ * Open-Meteo clients with session caching and graceful stale-data fallback.
+ */
+import {
+  AIR_QUALITY_URL,
+  CACHE_TTL_MS,
+  CITY_PRESETS,
+  FORECAST_HOUR_LIMIT,
+  GEOCODING_URL,
+  SEARCH_MIN_QUERY_LENGTH,
+  SEARCH_RESULT_LIMIT,
+  TELEMETRY_CACHE_PREFIX,
+} from '../constants/airQualityConstants';
 import type { City, Telemetry } from '../types/airQuality';
+import {
+  finiteNumber,
+  isValidAirQualityResponse,
+  isValidGeocodingResponse,
+  toCity,
+  type AirQualityPayload,
+} from '../utils/validators';
 
-const GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search';
-const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
-const CACHE_TTL_MS = 10 * 60 * 1000;
-const CACHE_PREFIX = 'vayusaathi:aq:';
-
-export const CITY_PRESETS: readonly City[] = [
-  { id: 'delhi', name: 'New Delhi', latitude: 28.6139, longitude: 77.209, country: 'India', admin1: 'Delhi' },
-  { id: 'gurugram', name: 'Gurugram', latitude: 28.4595, longitude: 77.0266, country: 'India', admin1: 'Haryana' },
-  { id: 'kolkata', name: 'Kolkata', latitude: 22.5726, longitude: 88.3639, country: 'India', admin1: 'West Bengal' },
-  { id: 'mumbai', name: 'Mumbai', latitude: 19.076, longitude: 72.8777, country: 'India', admin1: 'Maharashtra' },
-  { id: 'bengaluru', name: 'Bengaluru', latitude: 12.9716, longitude: 77.5946, country: 'India', admin1: 'Karnataka' },
-];
-
-interface GeocodingResult {
-  id?: number | string;
-  name?: string;
-  latitude?: number;
-  longitude?: number;
-  country?: string;
-  admin1?: string;
-}
-
-interface GeocodingResponse {
-  results?: GeocodingResult[];
-}
-
-interface AirQualityResponse {
-  current?: {
-    time?: string;
-    us_aqi?: number;
-    pm2_5?: number;
-    pm10?: number;
-    nitrogen_dioxide?: number;
-    ozone?: number;
-    carbon_monoxide?: number;
-  };
-  hourly?: {
-    time?: string[];
-    pm2_5?: number[];
-    us_aqi?: number[];
-  };
-}
+/** Re-exported so existing imports keep working after centralisation. */
+export { CITY_PRESETS };
 
 interface CachedTelemetry {
   fetchedAt: number;
   telemetry: Telemetry;
 }
 
-const searchCache = new Map<string, { expiresAt: number; cities: City[] }>();
-
-function finite(value: unknown, fallback = 0): number {
-  const number = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(number) ? number : fallback;
+interface SearchCacheEntry {
+  expiresAt: number;
+  cities: City[];
 }
 
+const searchCache = new Map<string, SearchCacheEntry>();
+
+/**
+ * Read a cached telemetry snapshot from `sessionStorage`.
+ * @param key - Fully qualified cache key.
+ * @returns The cached value, or null when storage is unavailable or malformed.
+ */
 function readStorage(key: string): CachedTelemetry | null {
   try {
     const raw = sessionStorage.getItem(key);
@@ -67,6 +52,12 @@ function readStorage(key: string): CachedTelemetry | null {
   }
 }
 
+/**
+ * Write a telemetry snapshot to `sessionStorage` when storage is available.
+ * @param key - Fully qualified cache key.
+ * @param value - Snapshot to persist.
+ * @returns Nothing.
+ */
 function writeStorage(key: string, value: CachedTelemetry): void {
   try {
     sessionStorage.setItem(key, JSON.stringify(value));
@@ -75,42 +66,45 @@ function writeStorage(key: string, value: CachedTelemetry): void {
   }
 }
 
-function toCity(result: GeocodingResult): City | null {
-  if (!result.name || typeof result.latitude !== 'number' || typeof result.longitude !== 'number') {
-    return null;
-  }
+/**
+ * Normalise a validated Open-Meteo response into the shared Telemetry type.
+ * @param city - City the request was made for.
+ * @param data - Validated (or empty) API payload.
+ * @param fetchedAt - Timestamp assigned to this snapshot.
+ * @returns A complete telemetry object.
+ */
+function toTelemetry(city: City, data: AirQualityPayload, fetchedAt: number): Telemetry {
+  const current = data.current ?? {};
+  const hourly = data.hourly ?? {};
+  const times = hourly.time ?? [];
+  const pm25Series = hourly.pm2_5 ?? [];
+  const aqiSeries = hourly.us_aqi ?? [];
   return {
-    id: String(result.id ?? `${result.latitude}-${result.longitude}`),
-    name: result.name,
-    latitude: result.latitude,
-    longitude: result.longitude,
-    country: result.country ?? '',
-    admin1: result.admin1,
+    city,
+    fetchedAt,
+    current: {
+      time: current.time ?? new Date().toISOString(),
+      usAqi: finiteNumber(current.us_aqi),
+      pm25: finiteNumber(current.pm2_5),
+      pm10: finiteNumber(current.pm10),
+      nitrogenDioxide: finiteNumber(current.nitrogen_dioxide),
+      ozone: finiteNumber(current.ozone),
+      carbonMonoxide: finiteNumber(current.carbon_monoxide),
+    },
+    hourly: {
+      time: times,
+      pm25: times.map((_, index) => finiteNumber(pm25Series[index])),
+      usAqi: times.map((_, index) => finiteNumber(aqiSeries[index])),
+    },
   };
 }
 
-/** Debounced by the component; cached in-memory for 10 minutes. */
-export async function searchCities(query: string, signal?: AbortSignal): Promise<City[]> {
-  const trimmed = query.trim();
-  if (trimmed.length < 2) return [];
-  const key = trimmed.toLowerCase();
-  const cached = searchCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.cities;
-
-  const url = `${GEOCODING_URL}?name=${encodeURIComponent(trimmed)}&count=5&language=en&format=json`;
-  const response = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!response.ok) throw new Error(`City search failed (${response.status}).`);
-  const data = (await response.json()) as GeocodingResponse;
-  const cities = (data.results ?? []).map(toCity).filter((city): city is City => city !== null);
-  searchCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, cities });
-  return cities;
-}
-
-export async function fetchTelemetry(city: City, signal?: AbortSignal): Promise<Telemetry> {
-  const key = `${CACHE_PREFIX}${city.id}`;
-  const cached = readStorage(key);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) return cached.telemetry;
-
+/**
+ * Build the air-quality request URL for a city.
+ * @param city - City with latitude and longitude.
+ * @returns A fully encoded Open-Meteo URL.
+ */
+function airQualityUrl(city: City): string {
   const params = new URLSearchParams({
     latitude: String(city.latitude),
     longitude: String(city.longitude),
@@ -119,36 +113,54 @@ export async function fetchTelemetry(city: City, signal?: AbortSignal): Promise<
     timezone: 'auto',
     forecast_days: '1',
   });
+  return `${AIR_QUALITY_URL}?${params.toString()}`;
+}
+
+/**
+ * Search Open-Meteo geocoding, debounced by the component and cached in memory.
+ * @param query - Free-form city name.
+ * @param signal - Optional abort signal.
+ * @returns Matching cities (empty for queries shorter than two characters).
+ */
+export async function searchCities(query: string, signal?: AbortSignal): Promise<City[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < SEARCH_MIN_QUERY_LENGTH) return [];
+  const key = trimmed.toLowerCase();
+  const cached = searchCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.cities;
+
+  const url = `${GEOCODING_URL}?name=${encodeURIComponent(trimmed)}&count=${SEARCH_RESULT_LIMIT}&language=en&format=json`;
+  const response = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+  if (!response.ok) throw new Error(`City search failed (${response.status}).`);
+  const payload: unknown = await response.json();
+  const data = isValidGeocodingResponse(payload) ? payload : {};
+  const cities = (data.results ?? [])
+    .map(toCity)
+    .filter((city): city is City => city !== null);
+  searchCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, cities });
+  return cities;
+}
+
+/**
+ * Fetch live telemetry, falling back to a stale cached snapshot on network failure.
+ * @param city - Selected city.
+ * @param signal - Optional abort signal.
+ * @returns Fresh or stale telemetry for the city.
+ */
+export async function fetchTelemetry(city: City, signal?: AbortSignal): Promise<Telemetry> {
+  const key = `${TELEMETRY_CACHE_PREFIX}${city.id}`;
+  const cached = readStorage(key);
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) return cached.telemetry;
+
   try {
-    const response = await fetch(`${AIR_QUALITY_URL}?${params.toString()}`, {
+    const response = await fetch(airQualityUrl(city), {
       signal,
       headers: { Accept: 'application/json' },
     });
     if (!response.ok) throw new Error(`Live air quality unavailable (${response.status}).`);
-    const data = (await response.json()) as AirQualityResponse;
-    const current = data.current ?? {};
-    const hourly = data.hourly ?? {};
-    const times = hourly.time ?? [];
-    const pm25Series = hourly.pm2_5 ?? [];
-    const aqiSeries = hourly.us_aqi ?? [];
-    const telemetry: Telemetry = {
-      city,
-      fetchedAt: Date.now(),
-      current: {
-        time: current.time ?? new Date().toISOString(),
-        usAqi: finite(current.us_aqi),
-        pm25: finite(current.pm2_5),
-        pm10: finite(current.pm10),
-        nitrogenDioxide: finite(current.nitrogen_dioxide),
-        ozone: finite(current.ozone),
-        carbonMonoxide: finite(current.carbon_monoxide),
-      },
-      hourly: {
-        time: times,
-        pm25: times.map((_, index) => finite(pm25Series[index])),
-        usAqi: times.map((_, index) => finite(aqiSeries[index])),
-      },
-    };
+    const payload: unknown = await response.json();
+    const data = isValidAirQualityResponse(payload) ? payload : {};
+    const telemetry = toTelemetry(city, data, Date.now());
     writeStorage(key, { fetchedAt: telemetry.fetchedAt, telemetry });
     return telemetry;
   } catch (error) {
@@ -157,6 +169,12 @@ export async function fetchTelemetry(city: City, signal?: AbortSignal): Promise<
   }
 }
 
+/**
+ * Build a `City` from browser geolocation coordinates.
+ * @param latitude - Device latitude.
+ * @param longitude - Device longitude.
+ * @returns A city object labelled 'My Location'.
+ */
 export function cityFromCoordinates(latitude: number, longitude: number): City {
   return {
     id: `geo-${latitude.toFixed(3)}-${longitude.toFixed(3)}`,
@@ -167,6 +185,11 @@ export function cityFromCoordinates(latitude: number, longitude: number): City {
   };
 }
 
+/**
+ * Format a timestamp in the user's locale for the live-data status line.
+ * @param timestamp - Epoch milliseconds.
+ * @returns A local `HH:MM` string, or 'just now' for invalid input.
+ */
 export function formatUpdatedTime(timestamp: number): string {
   try {
     return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -174,3 +197,6 @@ export function formatUpdatedTime(timestamp: number): string {
     return 'just now';
   }
 }
+
+/** Re-exported forecast horizon so callers do not hardcode 24. */
+export { FORECAST_HOUR_LIMIT };

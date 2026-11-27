@@ -1,10 +1,25 @@
 /**
  * VayuSaathi secure AI proxy.
- * The Gemini key is read only from process.env inside this Netlify Function and
- * is never exposed to the browser. All inputs are method-, size-, type- and
- * length-validated before they reach the model. Any upstream failure degrades
- * to a deterministic, live-telemetry-driven plan with HTTP 200.
+ *
+ * The Gemini key is read only from `process.env` inside this Netlify Function
+ * and is never exposed to the browser. Every field is method-, size-, type-
+ * and length-validated before it reaches the model. Failures degrade to a
+ * deterministic, live-telemetry-driven plan with HTTP 200 and no stack trace.
  */
+import {
+  AQI_UPPER_BOUND,
+  BUDGET_TYPES,
+  COMMUTE_TYPES,
+  FORECAST_HOUR_LIMIT,
+  GEMINI_MODELS,
+  GEMINI_TIMEOUT_MS,
+  HOME_SETUP_TYPES,
+  INPUT_LIMITS,
+  MAX_BODY_BYTES,
+  PLACEHOLDER_API_KEY,
+  REQUEST_LIMITS,
+  VULNERABILITY_TYPES,
+} from '../../src/constants/airQualityConstants';
 import type {
   CommuteMode,
   IndoorHack,
@@ -15,6 +30,16 @@ import type {
   Vulnerability,
 } from '../../src/types/airQuality';
 import { buildFallbackCoachAnswer, buildFallbackPlan } from '../../src/utils/fallbackEngine';
+import {
+  boundedNumber,
+  boundedNumberArray,
+  boundedStringArray,
+  hasHackShape,
+  hasRoutineShape,
+  hasSwapShape,
+  isRecord,
+  sanitizeTextInput,
+} from '../../src/utils/validators';
 
 interface FunctionEvent {
   httpMethod: string;
@@ -36,13 +61,6 @@ interface GeminiResponse {
   }>;
 }
 
-const MAX_BODY_BYTES = 15 * 1024;
-const GEMINI_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
-  'gemini-3.1-flash-lite',
-] as const;
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'no-store',
@@ -50,85 +68,57 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Referrer-Policy': 'no-referrer',
 };
 
-const VULNERABILITIES = new Set<Vulnerability>([
-  'young-children',
-  'elderly',
-  'asthma',
-  'pregnant',
-  'outdoor-worker',
-  'healthy-adults',
-]);
-const COMMUTES = new Set<CommuteMode>(['two-wheeler', 'transit', 'car', 'home']);
-const HOME_SETUPS = new Set<string>([
-  'closed-apartment',
-  'cross-ventilated',
-  'gas-induction',
-  'solid-fuel',
-]);
-const BUDGETS = new Set<string>(['all', 'zero-cost', 'low-cost', 'appliance']);
+/** Stable, non-sensitive error messages returned to clients. */
+const SAFE_ERRORS = {
+  postRequired: 'POST required',
+  invalidEncoding: 'Invalid body encoding',
+  bodyTooLarge: 'Request body too large',
+  invalidPayload: 'Invalid request payload',
+} as const;
 
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+const VULNERABILITIES = new Set<Vulnerability>(VULNERABILITY_TYPES);
+const COMMUTES = new Set<CommuteMode>(COMMUTE_TYPES);
+const HOME_SETUPS = new Set<string>(HOME_SETUP_TYPES);
+const BUDGETS = new Set<LifestyleProfile['budget']>(BUDGET_TYPES);
+
+/**
+ * Narrow an untrusted string to a member of an allowed enum set.
+ * @param value - Untrusted value.
+ * @param allowed - Set of accepted values.
+ * @param fallback - Value used when the input is not allowed.
+ * @returns A permitted enum member.
+ */
+function enumValue<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+  return typeof value === 'string' && allowed.has(value as T) ? (value as T) : fallback;
 }
 
-/** Remove control characters, normalise whitespace and cap length. */
-function cleanString(value: unknown, maxLength: number): string {
-  if (typeof value !== 'string') return '';
-  return value
-    .replace(/[\u0000-\u001F\u007F]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLength);
-}
-
-function boundedNumber(value: unknown, min: number, max: number, fallback = 0): number {
-  const candidate = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(candidate)) return fallback;
-  return Math.min(max, Math.max(min, candidate));
-}
-
-function stringArray(value: unknown, maxItems: number, maxLength: number): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((entry) => cleanString(entry, maxLength))
-    .filter((entry) => entry.length > 0)
-    .slice(0, maxItems);
-}
-
-function numberArray(value: unknown, maxItems: number): number[] {
-  if (!Array.isArray(value)) return [];
-  return value.slice(0, maxItems).map((entry) => boundedNumber(entry, 0, 2000));
-}
-
+/**
+ * Parse and bound the lifestyle profile embedded in a request.
+ * @param value - Untrusted profile object.
+ * @returns A strict `LifestyleProfile`.
+ */
 function parseProfile(value: unknown): LifestyleProfile {
-  const raw = record(value);
+  const raw = isRecord(value) ? value : {};
   const vulnerabilities = Array.isArray(raw.vulnerabilities)
     ? raw.vulnerabilities
         .filter((entry): entry is Vulnerability => typeof entry === 'string' && VULNERABILITIES.has(entry as Vulnerability))
-        .slice(0, 6)
+        .slice(0, REQUEST_LIMITS.vulnerabilities)
     : [];
-  const commute: CommuteMode =
-    typeof raw.commute === 'string' && COMMUTES.has(raw.commute as CommuteMode)
-      ? (raw.commute as CommuteMode)
-      : 'transit';
   const home = Array.isArray(raw.home)
     ? raw.home.filter((entry): entry is LifestyleProfile['home'][number] =>
         typeof entry === 'string' && HOME_SETUPS.has(entry),
-      ).slice(0, 4)
+      ).slice(0, REQUEST_LIMITS.homeSetups)
     : [];
-  const budget: LifestyleProfile['budget'] =
-    typeof raw.budget === 'string' && BUDGETS.has(raw.budget)
-      ? (raw.budget as LifestyleProfile['budget'])
-      : 'all';
   return {
     mode: raw.mode === 'community' ? 'community' : 'family',
     vulnerabilities,
-    commute,
+    commute: enumValue(raw.commute, COMMUTES, 'transit'),
     home: home.length > 0 ? home : ['closed-apartment'],
-    budget,
+    budget: enumValue(raw.budget, BUDGETS, 'all'),
   };
 }
 
+/** Fully validated and bounded request fields. */
 interface ValidRequest {
   kind: 'plan' | 'coach';
   cityName: string;
@@ -145,37 +135,53 @@ interface ValidRequest {
   question: string;
 }
 
+/**
+ * Parse, sanitise and clamp a raw JSON body into safe request fields.
+ * @param body - Raw request body string.
+ * @returns A `ValidRequest`, or null when a required field is unusable.
+ */
 function parseRequest(body: string): ValidRequest | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(body);
+    parsed = JSON.parse(body) as unknown;
   } catch {
     return null;
   }
-  const raw = record(parsed);
-  const cityName = cleanString(raw.cityName, 80);
+  const raw = isRecord(parsed) ? parsed : {};
+  const cityName = sanitizeTextInput(raw.cityName, INPUT_LIMITS.cityName, { collapseWhitespace: true });
   if (!cityName) return null;
-  const hourlyRaw = record(raw.hourly);
-  const hourlyTime = stringArray(hourlyRaw.time, 24, 32);
-  const hourlyPm25 = numberArray(hourlyRaw.pm25, 24);
+  const hourlyRaw = isRecord(raw.hourly) ? raw.hourly : {};
+  const hourlyTime = boundedStringArray(hourlyRaw.time, FORECAST_HOUR_LIMIT, INPUT_LIMITS.hourLabel, {
+    collapseWhitespace: true,
+  });
+  const hourlyPm25 = boundedNumberArray(hourlyRaw.pm25, FORECAST_HOUR_LIMIT);
   const hourlyLength = Math.min(hourlyTime.length, hourlyPm25.length);
   return {
     kind: raw.kind === 'coach' ? 'coach' : 'plan',
     cityName,
-    aqi: boundedNumber(raw.aqi, 0, 500),
-    pm25: boundedNumber(raw.pm25, 0, 2000),
-    pm10: boundedNumber(raw.pm10, 0, 5000),
-    no2: boundedNumber(raw.no2, 0, 2000),
-    ozone: boundedNumber(raw.ozone, 0, 2000),
-    carbonMonoxide: boundedNumber(raw.carbonMonoxide, 0, 50000),
-    safeHours: stringArray(raw.safeHours, 3, 32),
-    peakHours: stringArray(raw.peakHours, 3, 32),
+    aqi: boundedNumber(raw.aqi, 0, AQI_UPPER_BOUND),
+    pm25: boundedNumber(raw.pm25, 0, REQUEST_LIMITS.pm25),
+    pm10: boundedNumber(raw.pm10, 0, REQUEST_LIMITS.pm10),
+    no2: boundedNumber(raw.no2, 0, REQUEST_LIMITS.no2),
+    ozone: boundedNumber(raw.ozone, 0, REQUEST_LIMITS.ozone),
+    carbonMonoxide: boundedNumber(raw.carbonMonoxide, 0, REQUEST_LIMITS.carbonMonoxide),
+    safeHours: boundedStringArray(raw.safeHours, REQUEST_LIMITS.safeHours, INPUT_LIMITS.hourLabel, {
+      collapseWhitespace: true,
+    }),
+    peakHours: boundedStringArray(raw.peakHours, REQUEST_LIMITS.peakHours, INPUT_LIMITS.hourLabel, {
+      collapseWhitespace: true,
+    }),
     hourly: { time: hourlyTime.slice(0, hourlyLength), pm25: hourlyPm25.slice(0, hourlyLength) },
     profile: parseProfile(raw.profile),
-    question: cleanString(raw.question, 500),
+    question: sanitizeTextInput(raw.question, INPUT_LIMITS.question, { collapseWhitespace: true }),
   };
 }
 
+/**
+ * Reconstruct telemetry from validated request fields for the fallback engine.
+ * @param input - Validated request.
+ * @returns A complete `Telemetry` snapshot.
+ */
 function toTelemetry(input: ValidRequest): Telemetry {
   const fetchedAt = Date.now();
   return {
@@ -198,6 +204,13 @@ function toTelemetry(input: ValidRequest): Telemetry {
   };
 }
 
+/**
+ * Create a response with the shared no-store, non-sniffable headers.
+ * @param statusCode - HTTP status code.
+ * @param body - JSON-serialisable body.
+ * @param extra - Additional headers.
+ * @returns A Netlify function response.
+ */
 function json(statusCode: number, body: unknown, extra: Record<string, string> = {}): FunctionResponse {
   return {
     statusCode,
@@ -206,6 +219,11 @@ function json(statusCode: number, body: unknown, extra: Record<string, string> =
   };
 }
 
+/**
+ * Build the grounded, injection-resistant plan prompt.
+ * @param input - Validated request.
+ * @returns A prompt string for Gemini.
+ */
 function buildPlanPrompt(input: ValidRequest): string {
   const profile = input.profile;
   return [
@@ -218,6 +236,11 @@ function buildPlanPrompt(input: ValidRequest): string {
   ].join('\n');
 }
 
+/**
+ * Build the grounded, injection-resistant coach prompt.
+ * @param input - Validated request.
+ * @returns A prompt string for Gemini.
+ */
 function buildCoachPrompt(input: ValidRequest): string {
   return [
     'You are VayuSaathi, a concise, scientifically honest air-quality coach.',
@@ -229,102 +252,140 @@ function buildCoachPrompt(input: ValidRequest): string {
   ].join('\n');
 }
 
+/**
+ * Extract and parse the JSON content from a Gemini completion.
+ * @param responseText - Raw upstream response body.
+ * @param status - Upstream HTTP status (used only for diagnostics).
+ * @param model - Model name (used only for diagnostics).
+ * @returns Parsed JSON, or null when the completion is unusable.
+ */
+function parseGeminiCompletion(responseText: string, status: number, model: string): unknown {
+  let rawText: string;
+  try {
+    const data = JSON.parse(responseText) as GeminiResponse;
+    rawText = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
+  } catch {
+    console.error(`[Gemini] ${model} HTTP ${status} JSON parse failed: ${responseText}`);
+    return null;
+  }
+  const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  if (!cleaned) {
+    console.error(`[Gemini] ${model} HTTP ${status} empty response: ${responseText}`);
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    console.info(`[Gemini] succeeded with ${model}`);
+    return parsed;
+  } catch {
+    console.error(`[Gemini] ${model} HTTP ${status} content JSON parse failed: ${responseText}`);
+    return null;
+  }
+}
+
+/**
+ * Call one Gemini model with a bounded timeout.
+ * @param model - Model identifier from `GEMINI_MODELS`.
+ * @param prompt - Grounded prompt.
+ * @param apiKey - Server-side API key.
+ * @returns Parsed model JSON, or null when this model fails.
+ */
+async function callGeminiModel(model: string, prompt: string, apiKey: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
+      }),
+      signal: controller.signal,
+    });
+    const responseText = await response.text();
+    if (response.status !== 200) {
+      console.error(`[Gemini] ${model} HTTP ${response.status}: ${responseText}`);
+      return null;
+    }
+    return parseGeminiCompletion(responseText, response.status, model);
+  } catch (error) {
+    console.error(`[Gemini] ${model} request failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Try the ordered Gemini failover chain until one model returns usable JSON.
+ * @param prompt - Grounded prompt.
+ * @param apiKey - Server-side API key.
+ * @returns Parsed model JSON.
+ * @throws The last safe error when every model fails.
+ */
 async function callGemini(prompt: string, apiKey: string): Promise<unknown> {
-  let lastError: Error = new Error('Gemini unavailable');
-
+  let lastError = new Error('Gemini unavailable');
   for (const model of GEMINI_MODELS) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
-        }),
-        signal: controller.signal,
-      });
-
-      const responseText = await response.text();
-      if (response.status !== 200) {
-        console.error(`[Gemini] ${model} HTTP ${response.status}: ${responseText}`);
-        lastError = new Error(`Gemini upstream status ${response.status}`);
-        continue;
-      }
-
-      let rawText: string;
-      try {
-        const data = JSON.parse(responseText) as GeminiResponse;
-        rawText = data.candidates?.[0]?.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
-      } catch {
-        console.error(`[Gemini] ${model} HTTP ${response.status} JSON parse failed: ${responseText}`);
-        lastError = new Error('Gemini returned invalid JSON');
-        continue;
-      }
-
-      const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-      if (!cleaned) {
-        console.error(`[Gemini] ${model} HTTP ${response.status} empty response: ${responseText}`);
-        lastError = new Error('Gemini returned an empty response');
-        continue;
-      }
-
-      try {
-        const parsed = JSON.parse(cleaned) as unknown;
-        console.info(`[Gemini] succeeded with ${model}`);
-        return parsed;
-      } catch {
-        console.error(`[Gemini] ${model} HTTP ${response.status} content JSON parse failed: ${responseText}`);
-        lastError = new Error('Gemini returned invalid content JSON');
-      }
+      const result = await callGeminiModel(model, prompt, apiKey);
+      if (result !== null) return result;
+      lastError = new Error('Gemini upstream failure');
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
-    } finally {
-      clearTimeout(timeout);
     }
   }
-
   throw lastError;
 }
 
+/**
+ * Convert a model-provided field into a bounded string with a safe fallback.
+ * @param value - Untrusted field value.
+ * @param fallback - Value used when missing or empty.
+ * @param maxLength - Maximum length.
+ * @returns A safe string.
+ */
 function toParsedText(value: unknown, fallback: string, maxLength: number): string {
-  if (typeof value !== 'string') return fallback;
-  const cleaned = cleanString(value, maxLength);
-  return cleaned || fallback;
+  return sanitizeTextInput(value, maxLength, { collapseWhitespace: true }) || fallback;
 }
 
+/**
+ * Filter a model-provided array with the proxy's permissive contract guards.
+ * @param value - Untrusted array.
+ * @param guard - Predicate each entry must satisfy.
+ * @returns Valid entries only.
+ */
+function validEntries(value: unknown, guard: (entry: unknown) => boolean): unknown[] {
+  return Array.isArray(value) ? value.filter(guard) : [];
+}
+
+/**
+ * Merge valid Gemini fields onto the deterministic plan.
+ * @param value - Parsed model JSON.
+ * @param fallback - Deterministic plan used for any missing or invalid field.
+ * @returns A strictly shaped plan.
+ */
 function mergePlan(value: unknown, fallback: ReturnType<typeof buildFallbackPlan>) {
-  const raw = record(value);
-  const routine: RoutineStep[] = Array.isArray(raw.routine)
-    ? (raw.routine.filter((entry) => {
-        const item = record(entry);
-        return typeof item.id === 'string' && typeof item.title === 'string' && typeof item.impact === 'string';
-      }) as RoutineStep[])
-    : [];
-  const hacks: IndoorHack[] = Array.isArray(raw.hacks)
-    ? (raw.hacks.filter((entry) => {
-        const item = record(entry);
-        return typeof item.title === 'string' && typeof item.costInr === 'number';
-      }) as IndoorHack[])
-    : [];
-  const swaps: SustainableSwap[] = Array.isArray(raw.swaps)
-    ? (raw.swaps.filter((entry) => {
-        const item = record(entry);
-        return typeof item.title === 'string' && typeof item.pm25GramsPerMonth === 'number';
-      }) as SustainableSwap[])
-    : [];
+  const raw = isRecord(value) ? value : {};
+  const routine = validEntries(raw.routine, hasRoutineShape) as RoutineStep[];
+  const hacks = validEntries(raw.hacks, hasHackShape) as IndoorHack[];
+  const swaps = validEntries(raw.swaps, hasSwapShape) as SustainableSwap[];
   return {
     ...fallback,
-    summary: toParsedText(raw.summary, fallback.summary, 700),
-    conditionsInsight: toParsedText(raw.conditionsInsight, fallback.conditionsInsight, 1400),
+    summary: toParsedText(raw.summary, fallback.summary, INPUT_LIMITS.summary),
+    conditionsInsight: toParsedText(raw.conditionsInsight, fallback.conditionsInsight, INPUT_LIMITS.conditionsInsight),
     routine: routine.length === 4 ? routine : fallback.routine,
     hacks: hacks.length > 0 ? hacks : fallback.hacks,
     swaps: swaps.length > 0 ? swaps : fallback.swaps,
   };
 }
 
+/**
+ * Build the always-available deterministic response for a validated request.
+ * @param input - Validated request.
+ * @returns HTTP 200 with a telemetry-engine plan or coach answer.
+ */
 function fallbackResponse(input: ValidRequest): FunctionResponse {
   const telemetry = toTelemetry(input);
   const fallbackPlan = buildFallbackPlan(telemetry, input.profile);
@@ -338,22 +399,27 @@ function fallbackResponse(input: ValidRequest): FunctionResponse {
   return json(200, { ...fallbackPlan, source: 'telemetry-engine' });
 }
 
+/**
+ * Netlify function entry point for the secure, resilient AI proxy.
+ * @param event - Netlify function event.
+ * @returns A JSON response with safe headers and no environment details.
+ */
 export const handler = async (event: FunctionEvent): Promise<FunctionResponse> => {
   if (event.httpMethod !== 'POST') {
-    return json(405, { error: 'POST required' }, { Allow: 'POST' });
+    return json(405, { error: SAFE_ERRORS.postRequired }, { Allow: 'POST' });
   }
   if (event.isBase64Encoded) {
-    return json(400, { error: 'Invalid body encoding' });
+    return json(400, { error: SAFE_ERRORS.invalidEncoding });
   }
   const body = event.body ?? '';
   if (new TextEncoder().encode(body).byteLength >= MAX_BODY_BYTES) {
-    return json(413, { error: 'Request body too large' });
+    return json(413, { error: SAFE_ERRORS.bodyTooLarge });
   }
   const input = parseRequest(body);
-  if (!input) return json(400, { error: 'Invalid request payload' });
+  if (!input) return json(400, { error: SAFE_ERRORS.invalidPayload });
 
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.trim() === '' || apiKey === 'your_gemini_api_key_here') {
+  if (!apiKey || apiKey.trim() === '' || apiKey === PLACEHOLDER_API_KEY) {
     return fallbackResponse(input);
   }
 
@@ -363,7 +429,7 @@ export const handler = async (event: FunctionEvent): Promise<FunctionResponse> =
       apiKey.trim(),
     );
     if (input.kind === 'coach') {
-      const answer = toParsedText(record(result).answer, '', 1400);
+      const answer = toParsedText(isRecord(result) ? result.answer : '', '', INPUT_LIMITS.coachAnswer);
       if (!answer) throw new Error('Gemini returned no answer');
       return json(200, { source: 'gemini', answer });
     }

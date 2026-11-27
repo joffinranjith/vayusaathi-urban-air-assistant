@@ -1,6 +1,10 @@
 import { useMemo } from 'react';
 import { CarFront, Leaf, Recycle, Wind } from 'lucide-react';
 import type { AppMode, SustainableSwap } from '../types/airQuality';
+import { calculateSwapImpact } from '../utils/swapImpact';
+
+/** Re-exported for existing imports from the component module. */
+export { calculateSwapImpact };
 
 interface SustainableSwapsProps {
   swaps: SustainableSwap[];
@@ -9,19 +13,11 @@ interface SustainableSwapsProps {
   mode: AppMode;
 }
 
-export function calculateSwapImpact(swaps: readonly SustainableSwap[], activeIds: readonly string[]): {
-  pm25Grams: number;
-  co2Kg: number;
-  carsEquivalent: number;
-} {
-  const selected = swaps.filter((swap) => activeIds.includes(swap.id));
-  const pm25Grams = selected.reduce((total, swap) => total + swap.pm25GramsPerMonth, 0);
-  const co2Kg = Math.round(selected.reduce((total, swap) => total + swap.co2KgPerMonth, 0) * 10) / 10;
-  // ~4.6 kg CO2/day is a rounded average for a small petrol car driven ~30 km.
-  const carsEquivalent = co2Kg > 0 ? Math.max(1, Math.round(co2Kg / 4.6)) : 0;
-  return { pm25Grams, co2Kg, carsEquivalent };
-}
-
+/**
+ * Render the sustainable swap simulator with live quantified impact.
+ * @param props - Swaps, active ids, change handler and current plan mode.
+ * @returns The simulator section.
+ */
 export default function SustainableSwaps({ swaps, activeIds, onChange, mode }: SustainableSwapsProps): JSX.Element {
   const impact = useMemo(() => calculateSwapImpact(swaps, activeIds), [swaps, activeIds]);
 

@@ -1,5 +1,13 @@
+/**
+ * Deterministic, telemetry-driven recommendation engine.
+ *
+ * Every plan and coach answer is derived from live numbers and the household
+ * profile, so the app remains useful when the GenAI proxy is unavailable.
+ */
+import { EMISSIONS_SCALE, SEVERITY_SCALE } from '../constants/airQualityConstants';
 import type {
   AiPlan,
+  BudgetTier,
   CommuteMode,
   IndoorHack,
   LifestyleProfile,
@@ -10,6 +18,7 @@ import type {
 } from '../types/airQuality';
 import {
   cigaretteEquivalent,
+  classifyAqi,
   clamp,
   describeConditions,
   findHighestHours,
@@ -18,6 +27,7 @@ import {
   safeWindowSummary,
 } from './aqiMath';
 
+/** Profile used before the user changes any household chip. */
 export const DEFAULT_PROFILE: LifestyleProfile = {
   mode: 'family',
   vulnerabilities: ['young-children', 'elderly'],
@@ -42,105 +52,207 @@ const COMMUTE_LABELS: Record<CommuteMode, string> = {
   home: 'work or study from home',
 };
 
+/**
+ * Whether the household includes anyone with a higher pollution sensitivity.
+ * @param profile - Current lifestyle profile.
+ * @returns True when at least one sensitive group is selected.
+ */
 function hasSensitiveGroup(profile: LifestyleProfile): boolean {
-  return profile.vulnerabilities.some(
-    (item) => item !== 'healthy-adults',
-  );
+  return profile.vulnerabilities.some((item) => item !== 'healthy-adults');
 }
 
+/**
+ * Human-readable list of selected sensitive groups.
+ * @param profile - Current lifestyle profile.
+ * @returns A comma-separated phrase, or 'your household'.
+ */
 function vulnerabilityPhrase(profile: LifestyleProfile): string {
   if (profile.vulnerabilities.length === 0) return 'your household';
   return profile.vulnerabilities.map((item) => VULNERABILITY_LABELS[item]).join(', ');
 }
 
+/**
+ * Scale estimated reductions with the severity of the live PM2.5 reading.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @returns A bounded multiplier.
+ */
 function severityMultiplier(pm25: number): number {
-  return clamp(0.65 + pm25 / 220, 0.7, 1.35);
+  return clamp(
+    SEVERITY_SCALE.base + pm25 / SEVERITY_SCALE.divisor,
+    SEVERITY_SCALE.min,
+    SEVERITY_SCALE.max,
+  );
 }
 
+/**
+ * Convert a base reduction percentage into a severity-adjusted one.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param base - Baseline reduction percentage.
+ * @returns A percentage rounded to an integer and clamped to 5–92.
+ */
 function percentFromPm25(pm25: number, base: number): number {
   return Math.round(clamp(base * severityMultiplier(pm25), 5, 92));
 }
 
+/**
+ * Explain the exposure impact of the selected commute.
+ * @param profile - Current lifestyle profile.
+ * @returns One commute-specific sentence.
+ */
+function commuteReasoning(profile: LifestyleProfile): string {
+  if (profile.commute === 'two-wheeler') {
+    return 'A two-wheeler puts the rider directly in the exhaust plume; a mask plus a side-street route cuts the dose.';
+  }
+  if (profile.commute === 'car') {
+    return 'Trip-chaining errands avoids multiple cold starts and keeps the cabin on recirculation.';
+  }
+  if (profile.commute === 'transit') {
+    return 'Waiting away from the kerb and using the metro reduces time in the tailpipe plume.';
+  }
+  return 'Working from home removes the commute dose entirely; the remaining risk is cooking emissions.';
+}
+
+/**
+ * Build the early-morning routine step.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param profile - Current lifestyle profile.
+ * @returns A quantified routine step.
+ */
+function buildMorningStep(pm25: number, profile: LifestyleProfile): RoutineStep {
+  const sensitive = hasSensitiveGroup(profile);
+  const reduction = percentFromPm25(pm25, 42);
+  return {
+    id: 'routine-early-morning',
+    phase: 'early-morning',
+    window: '06:00–09:00',
+    title: sensitive
+      ? 'Keep the first outdoor walk indoors; start with a sealed-room warm-up'
+      : 'Replace the dawn outdoor workout with an indoor mobility circuit',
+    reasoning: `At ${Math.round(pm25)} µg/m³ PM2.5, the early boundary layer is still shallow. ${sensitive ? `${vulnerabilityPhrase(profile)} absorb a larger dose per breath, so ` : ''}a 20-minute indoor routine protects the same health goal without the exposure.`,
+    impact: `Reduces inhaled PM2.5 dose by ~${reduction}% vs. a 7 AM outdoor walk`,
+    exposureReductionPct: reduction,
+  };
+}
+
+/**
+ * Build the midday ventilation routine step.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param cleanLabel - Label of the cleanest forecast hour.
+ * @param cleanPm25 - PM2.5 at the cleanest forecast hour.
+ * @param peakLabel - Label of the peak smog hour.
+ * @param profile - Current lifestyle profile.
+ * @returns A quantified routine step.
+ */
+function buildMiddayStep(
+  pm25: number,
+  cleanLabel: string,
+  cleanPm25: number,
+  peakLabel: string,
+  profile: LifestyleProfile,
+): RoutineStep {
+  const reduction = percentFromPm25(pm25, 31);
+  return {
+    id: 'routine-midday',
+    phase: 'midday',
+    window: '11:00–15:00',
+    title: `Open cross-ventilation only around ${cleanLabel}, then re-seal`,
+    reasoning: `The forecast cleanest window is ${cleanLabel} at ${Math.round(
+      cleanPm25,
+    )} µg/m³. ${profile.home.includes('cross-ventilated') ? 'Your cross-ventilated flat can flush quickly in this window.' : 'Even a mostly sealed apartment benefits from one short, timed air exchange.'} Closing again before ${peakLabel} stops the afternoon plume from entering.`,
+    impact: `Cuts indoor PM2.5 by ~${reduction}% without all-day window opening`,
+    exposureReductionPct: reduction,
+  };
+}
+
+/**
+ * Build the evening-peak routine step.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param peakLabel - Label of the peak smog hour.
+ * @param profile - Current lifestyle profile.
+ * @returns A quantified routine step.
+ */
+function buildEveningStep(pm25: number, peakLabel: string, profile: LifestyleProfile): RoutineStep {
+  const community = profile.mode === 'community';
+  const reduction = percentFromPm25(pm25, 37);
+  return {
+    id: 'routine-evening-peak',
+    phase: 'evening-peak',
+    window: '17:00–21:00',
+    title:
+      profile.commute === 'home'
+        ? 'Finish cooking with exhaust on and keep the balcony door shut'
+        : community
+          ? 'Stagger RWA school pickups and enforce a no-idling zone'
+          : `Swap the ${COMMUTE_LABELS[profile.commute]} peak-hour trip for a lower-emission route`,
+    reasoning: `PM2.5 peaks near ${peakLabel}. ${commuteReasoning(profile)} ${
+      community ? 'At community scale, staggered pickups also cut idling for every nearby family.' : ''
+    }`,
+    impact: `Avoids ~${reduction}% of peak-hour inhaled PM2.5 and ~${Math.round(
+      0.7 * severityMultiplier(pm25),
+    )} kg CO₂ per trip`,
+    exposureReductionPct: reduction,
+  };
+}
+
+/**
+ * Build the night-recovery routine step.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param profile - Current lifestyle profile.
+ * @returns A quantified routine step.
+ */
+function buildNightStep(pm25: number, profile: LifestyleProfile): RoutineStep {
+  const sensitive = hasSensitiveGroup(profile);
+  const reduction = percentFromPm25(pm25, 55);
+  return {
+    id: 'routine-night-recovery',
+    phase: 'night-recovery',
+    window: '21:00–06:00',
+    title: profile.home.includes('solid-fuel')
+      ? 'Move backup heating / generator use outdoors and away from windows'
+      : 'Create one clean-air sleep room: seal gaps and run filtration on recirculate',
+    reasoning: `Night-time inversion traps pollutants at street level. ${
+      profile.home.includes('solid-fuel')
+        ? 'Solid fuel or generator exhaust near a window can raise indoor PM2.5 above outdoor levels; shifting the source is the highest-leverage fix.'
+        : 'A sealed sleep room with a correctly sized filter gives sensitive members an 8-hour recovery period.'
+    } ${sensitive ? `Prioritise the room used by ${vulnerabilityPhrase(profile)}.` : ''}`,
+    impact: `Lowers overnight bedroom PM2.5 by ~${reduction}%`,
+    exposureReductionPct: reduction,
+  };
+}
+
+/**
+ * Assemble the four phase-ordered routine steps.
+ * @param telemetry - Live telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns A complete daily routine.
+ */
 function buildRoutine(telemetry: Telemetry, profile: LifestyleProfile): RoutineStep[] {
   const { pm25 } = telemetry.current;
   const cleanHour = findLowestHours(telemetry.hourly, 1)[0];
   const peakHour = findHighestHours(telemetry.hourly, 1)[0];
-  const cleanLabel = cleanHour?.label ?? 'the cleanest forecast hour';
-  const peakLabel = peakHour?.label ?? 'the evening peak';
-  const sensitive = hasSensitiveGroup(profile);
-  const community = profile.mode === 'community';
-  const steps: RoutineStep[] = [
-    {
-      id: 'routine-early-morning',
-      phase: 'early-morning',
-      window: '06:00–09:00',
-      title: sensitive
-        ? 'Keep the first outdoor walk indoors; start with a sealed-room warm-up'
-        : 'Replace the dawn outdoor workout with an indoor mobility circuit',
-      reasoning: `At ${Math.round(pm25)} µg/m³ PM2.5, the early boundary layer is still shallow. ${sensitive ? `${vulnerabilityPhrase(profile)} absorb a larger dose per breath, so ` : ''}a 20-minute indoor routine protects the same health goal without the exposure.`,
-      impact: `Reduces inhaled PM2.5 dose by ~${percentFromPm25(pm25, 42)}% vs. a 7 AM outdoor walk`,
-      exposureReductionPct: percentFromPm25(pm25, 42),
-    },
-    {
-      id: 'routine-midday',
-      phase: 'midday',
-      window: '11:00–15:00',
-      title: `Open cross-ventilation only around ${cleanLabel}, then re-seal`,
-      reasoning: `The forecast cleanest window is ${cleanLabel} at ${Math.round(
-        cleanHour?.pm25 ?? pm25,
-      )} µg/m³. ${profile.home.includes('cross-ventilated') ? 'Your cross-ventilated flat can flush quickly in this window.' : 'Even a mostly sealed apartment benefits from one short, timed air exchange.'} Closing again before ${peakLabel} stops the afternoon plume from entering.`,
-      impact: `Cuts indoor PM2.5 by ~${percentFromPm25(pm25, 31)}% without all-day window opening`,
-      exposureReductionPct: percentFromPm25(pm25, 31),
-    },
-    {
-      id: 'routine-evening-peak',
-      phase: 'evening-peak',
-      window: '17:00–21:00',
-      title:
-        profile.commute === 'home'
-          ? 'Finish cooking with exhaust on and keep the balcony door shut'
-          : community
-            ? 'Stagger RWA school pickups and enforce a no-idling zone'
-            : `Swap the ${COMMUTE_LABELS[profile.commute]} peak-hour trip for a lower-emission route`,
-      reasoning: `PM2.5 peaks near ${peakLabel}. ${
-        profile.commute === 'two-wheeler'
-          ? 'A two-wheeler puts the rider directly in the exhaust plume; a mask plus a side-street route cuts the dose.'
-          : profile.commute === 'car'
-            ? 'Trip-chaining errands avoids multiple cold starts and keeps the cabin on recirculation.'
-            : profile.commute === 'transit'
-              ? 'Waiting away from the kerb and using the metro reduces time in the tailpipe plume.'
-              : 'Working from home removes the commute dose entirely; the remaining risk is cooking emissions.'
-      } ${community ? 'At community scale, staggered pickups also cut idling for every nearby family.' : ''}`,
-      impact: `Avoids ~${percentFromPm25(pm25, 37)}% of peak-hour inhaled PM2.5 and ~${Math.round(
-        0.7 * severityMultiplier(pm25),
-      )} kg CO₂ per trip`,
-      exposureReductionPct: percentFromPm25(pm25, 37),
-    },
-    {
-      id: 'routine-night-recovery',
-      phase: 'night-recovery',
-      window: '21:00–06:00',
-      title: profile.home.includes('solid-fuel')
-        ? 'Move backup heating / generator use outdoors and away from windows'
-        : 'Create one clean-air sleep room: seal gaps and run filtration on recirculate',
-      reasoning: `Night-time inversion traps pollutants at street level. ${
-        profile.home.includes('solid-fuel')
-          ? 'Solid fuel or generator exhaust near a window can raise indoor PM2.5 above outdoor levels; shifting the source is the highest-leverage fix.'
-          : 'A sealed sleep room with a correctly sized filter gives sensitive members an 8-hour recovery period.'
-      } ${sensitive ? `Prioritise the room used by ${vulnerabilityPhrase(profile)}.` : ''}`,
-      impact: `Lowers overnight bedroom PM2.5 by ~${percentFromPm25(pm25, 55)}%`,
-      exposureReductionPct: percentFromPm25(pm25, 55),
-    },
+  return [
+    buildMorningStep(pm25, profile),
+    buildMiddayStep(
+      pm25,
+      cleanHour?.label ?? 'the cleanest forecast hour',
+      cleanHour?.pm25 ?? pm25,
+      peakHour?.label ?? 'the evening peak',
+      profile,
+    ),
+    buildEveningStep(pm25, peakHour?.label ?? 'the evening peak', profile),
+    buildNightStep(pm25, profile),
   ];
-  return steps;
 }
 
-function buildHacks(telemetry: Telemetry, profile: LifestyleProfile): IndoorHack[] {
-  const { pm25 } = telemetry.current;
-  const clean = findLowestHours(telemetry.hourly, 1)[0];
-  const windowHint = clean ? `${clean.label} (${Math.round(clean.pm25)} µg/m³)` : 'the cleanest forecast hour';
-  const severity = severityMultiplier(pm25);
-  const base: IndoorHack[] = [
+/**
+ * Build the zero-cost habit hacks.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param windowHint - Human-readable cleanest ventilation window.
+ * @param profile - Current lifestyle profile.
+ * @returns Zero-cost hacks in their canonical order.
+ */
+function buildZeroCostHacks(pm25: number, windowHint: string, profile: LifestyleProfile): IndoorHack[] {
+  return [
     {
       id: 'hack-timed-ventilation',
       title: 'Timed cross-ventilation, not all-day open windows',
@@ -173,6 +285,17 @@ function buildHacks(telemetry: Telemetry, profile: LifestyleProfile): IndoorHack
         : 'Run the hood during high-heat cooking and 5 minutes after, keeping the window closed so the hood does not pull in outdoor smog.',
       scienceNote: 'Cooking can temporarily exceed outdoor PM2.5; source capture is more effective than dilution.',
     },
+  ];
+}
+
+/**
+ * Build the low-cost DIY hacks.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @param severity - Severity multiplier for the current reading.
+ * @returns Low-cost hacks in their canonical order.
+ */
+function buildLowCostHacks(pm25: number, severity: number): IndoorHack[] {
+  return [
     {
       id: 'hack-towel-seal',
       title: 'Wet towel and draft-stopper window sealing',
@@ -203,6 +326,16 @@ function buildHacks(telemetry: Telemetry, profile: LifestyleProfile): IndoorHack
       mechanism: 'Snake plants and areca palms can help with trace VOCs in sealed rooms, but a few leaves cannot remove winter-smog PM2.5 at the rate a family breathes it.',
       scienceNote: 'For severe PM2.5, mechanical filtration and sealing are required; treat plants as a complement, never a substitute.',
     },
+  ];
+}
+
+/**
+ * Build the appliance hacks.
+ * @param pm25 - Current PM2.5 in µg/m³.
+ * @returns Appliance hacks in their canonical order.
+ */
+function buildApplianceHacks(pm25: number): IndoorHack[] {
+  return [
     {
       id: 'hack-purifier-sizing',
       title: 'Appliance: right-size a HEPA purifier to the room',
@@ -224,14 +357,37 @@ function buildHacks(telemetry: Telemetry, profile: LifestyleProfile): IndoorHack
       scienceNote: 'Low-cost sensors are relative indicators; compare trends rather than absolute regulatory values.',
     },
   ];
-  const allowed: IndoorHack[] =
-    profile.budget === 'all'
-      ? base
-      : profile.budget === 'zero-cost'
-        ? base.filter((hack) => hack.tier === 'zero-cost')
-        : profile.budget === 'low-cost'
-          ? base.filter((hack) => hack.tier === 'zero-cost' || hack.tier === 'low-cost')
-          : base;
+}
+
+/**
+ * Apply the user's budget tier to the canonical hack list.
+ * @param base - All hacks in canonical order.
+ * @param budget - Selected budget tier.
+ * @returns The hacks visible for that budget.
+ */
+function filterHacksByBudget(base: IndoorHack[], budget: BudgetTier): IndoorHack[] {
+  if (budget === 'zero-cost') return base.filter((hack) => hack.tier === 'zero-cost');
+  if (budget === 'low-cost') return base.filter((hack) => hack.tier === 'zero-cost' || hack.tier === 'low-cost');
+  return base;
+}
+
+/**
+ * Build budget-filtered indoor hacks, always including the scalable community filtration build.
+ * @param telemetry - Live telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns The filtered hack list.
+ */
+function buildHacks(telemetry: Telemetry, profile: LifestyleProfile): IndoorHack[] {
+  const { pm25 } = telemetry.current;
+  const clean = findLowestHours(telemetry.hourly, 1)[0];
+  const windowHint = clean ? `${clean.label} (${Math.round(clean.pm25)} µg/m³)` : 'the cleanest forecast hour';
+  const severity = severityMultiplier(pm25);
+  const base = [
+    ...buildZeroCostHacks(pm25, windowHint, profile),
+    ...buildLowCostHacks(pm25, severity),
+    ...buildApplianceHacks(pm25),
+  ];
+  const allowed = filterHacksByBudget(base, profile.budget);
   if (profile.mode === 'community' && !allowed.some((hack) => hack.id === 'hack-cr-box')) {
     // Community plans always include the scalable DIY filtration build.
     return [...allowed, ...base.filter((hack) => hack.id === 'hack-cr-box')];
@@ -239,65 +395,100 @@ function buildHacks(telemetry: Telemetry, profile: LifestyleProfile): IndoorHack
   return allowed;
 }
 
-function buildSwaps(telemetry: Telemetry, profile: LifestyleProfile): SustainableSwap[] {
-  const scale = clamp(0.7 + telemetry.current.pm25 / 260, 0.8, 1.6);
-  const communityBoost = profile.mode === 'community' ? 1.8 : 1;
-  const round = (value: number): number => Math.round(value * scale * communityBoost);
-  return [
-    {
-      id: 'swap-errands',
-      title: 'Shift 3 short car errands per week to walking or an e-bike',
-      description: 'Short trips are the worst per-kilometre emitters because the engine and cabin filter never reach efficiency.',
-      scope: 'both',
-      pm25GramsPerMonth: round(38),
-      co2KgPerMonth: round(11.4),
-    },
-    {
-      id: 'swap-leaf-burning',
-      title: 'Stop garden leaf / trash burning; start RWA leaf composting',
-      description: 'Open burning produces primary PM2.5 and black carbon right at street level.',
-      scope: 'community',
-      pm25GramsPerMonth: round(210),
-      co2KgPerMonth: round(24),
-    },
-    {
-      id: 'swap-kerosene',
-      title: 'Replace kerosene / wood / diesel backup with induction or electric',
-      description: 'Avoids indoor combustion emissions, the largest single household source during winter outages.',
-      scope: 'family',
-      pm25GramsPerMonth: round(165),
-      co2KgPerMonth: round(18.5),
-    },
-    {
-      id: 'swap-idling',
-      title: 'Zero-idling school drop-off and neighbourhood carpool',
-      description: 'Ten minutes of idling at a school gate exposes every child in the queue to concentrated exhaust.',
-      scope: 'community',
-      pm25GramsPerMonth: round(92),
-      co2KgPerMonth: round(16.2),
-    },
-    {
-      id: 'swap-wet-sweep',
-      title: 'Dust-suppressing wet sweep and balcony misting',
-      description: 'Wet cleaning stops settled dust from becoming airborne PM10 during dry winter afternoons.',
-      scope: 'both',
-      pm25GramsPerMonth: round(46),
-      co2KgPerMonth: round(2.1),
-    },
-    {
-      id: 'swap-transit',
-      title: 'One car-free commute day per week via metro or bus',
-      description: 'Mode shift removes a full cold-start trip and reduces congestion emissions for everyone nearby.',
-      scope: 'both',
-      pm25GramsPerMonth: round(74),
-      co2KgPerMonth: round(21.6),
-    },
-  ];
+interface SwapTemplate {
+  id: string;
+  title: string;
+  description: string;
+  scope: SustainableSwap['scope'];
+  pm25GramsPerMonth: number;
+  co2KgPerMonth: number;
 }
 
+/** Immutable catalogue of realistic family and community swaps. */
+const SWAP_TEMPLATES: readonly SwapTemplate[] = [
+  {
+    id: 'swap-errands',
+    title: 'Shift 3 short car errands per week to walking or an e-bike',
+    description: 'Short trips are the worst per-kilometre emitters because the engine and cabin filter never reach efficiency.',
+    scope: 'both',
+    pm25GramsPerMonth: 38,
+    co2KgPerMonth: 11.4,
+  },
+  {
+    id: 'swap-leaf-burning',
+    title: 'Stop garden leaf / trash burning; start RWA leaf composting',
+    description: 'Open burning produces primary PM2.5 and black carbon right at street level.',
+    scope: 'community',
+    pm25GramsPerMonth: 210,
+    co2KgPerMonth: 24,
+  },
+  {
+    id: 'swap-kerosene',
+    title: 'Replace kerosene / wood / diesel backup with induction or electric',
+    description: 'Avoids indoor combustion emissions, the largest single household source during winter outages.',
+    scope: 'family',
+    pm25GramsPerMonth: 165,
+    co2KgPerMonth: 18.5,
+  },
+  {
+    id: 'swap-idling',
+    title: 'Zero-idling school drop-off and neighbourhood carpool',
+    description: 'Ten minutes of idling at a school gate exposes every child in the queue to concentrated exhaust.',
+    scope: 'community',
+    pm25GramsPerMonth: 92,
+    co2KgPerMonth: 16.2,
+  },
+  {
+    id: 'swap-wet-sweep',
+    title: 'Dust-suppressing wet sweep and balcony misting',
+    description: 'Wet cleaning stops settled dust from becoming airborne PM10 during dry winter afternoons.',
+    scope: 'both',
+    pm25GramsPerMonth: 46,
+    co2KgPerMonth: 2.1,
+  },
+  {
+    id: 'swap-transit',
+    title: 'One car-free commute day per week via metro or bus',
+    description: 'Mode shift removes a full cold-start trip and reduces congestion emissions for everyone nearby.',
+    scope: 'both',
+    pm25GramsPerMonth: 74,
+    co2KgPerMonth: 21.6,
+  },
+] as const;
+
+/**
+ * Build severity- and mode-scaled sustainable swaps.
+ * @param telemetry - Live telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns All six swaps with quantified monthly impacts.
+ */
+function buildSwaps(telemetry: Telemetry, profile: LifestyleProfile): SustainableSwap[] {
+  const scale = clamp(
+    EMISSIONS_SCALE.base + telemetry.current.pm25 / EMISSIONS_SCALE.divisor,
+    EMISSIONS_SCALE.min,
+    EMISSIONS_SCALE.max,
+  );
+  const communityBoost = profile.mode === 'community' ? EMISSIONS_SCALE.communityBoost : 1;
+  const round = (value: number): number => Math.round(value * scale * communityBoost);
+  return SWAP_TEMPLATES.map((swap) => ({
+    id: swap.id,
+    title: swap.title,
+    description: swap.description,
+    scope: swap.scope,
+    pm25GramsPerMonth: round(swap.pm25GramsPerMonth),
+    co2KgPerMonth: round(swap.co2KgPerMonth),
+  }));
+}
+
+/**
+ * Produce the deterministic, fully quantified plan used as the always-available fallback.
+ * @param telemetry - Live telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns A structured `AiPlan` sourced from the telemetry engine.
+ */
 export function buildFallbackPlan(telemetry: Telemetry, profile: LifestyleProfile): AiPlan {
   const { current, city } = telemetry;
-  const bandLabel = classifyAqiLabel(current.usAqi);
+  const bandLabel = classifyAqi(current.usAqi).label;
   const clean = findLowestHours(telemetry.hourly, 1)[0];
   const routine = buildRoutine(telemetry, profile);
   const potential = Math.round(
@@ -319,17 +510,13 @@ export function buildFallbackPlan(telemetry: Telemetry, profile: LifestyleProfil
   };
 }
 
-function classifyAqiLabel(aqi: number): string {
-  // Local import avoidance keeps this module usable inside the Netlify function bundle.
-  if (aqi <= 50) return 'Good';
-  if (aqi <= 100) return 'Moderate';
-  if (aqi <= 150) return 'Unhealthy for Sensitive Groups';
-  if (aqi <= 200) return 'Unhealthy';
-  if (aqi <= 300) return 'Very Unhealthy';
-  return 'Hazardous';
-}
-
-/** Deterministic, locally grounded answer used when Gemini is unavailable. */
+/**
+ * Deterministic, locally grounded answer used when Gemini is unavailable.
+ * @param question - Sanitised user question.
+ * @param telemetry - Live telemetry snapshot.
+ * @param profile - Current lifestyle profile.
+ * @returns A concise, quantified answer grounded in live values.
+ */
 export function buildFallbackCoachAnswer(
   question: string,
   telemetry: Telemetry,

@@ -9,6 +9,11 @@ interface HeaderProps {
   coachOpen: boolean;
 }
 
+/**
+ * Render the sticky app header, skip link, scope switch and dialog triggers.
+ * @param props - Current mode, callbacks and Air Coach open state.
+ * @returns The header element.
+ */
 export default function Header({
   mode,
   onModeChange,
@@ -27,7 +32,7 @@ export default function Header({
       <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3 sm:px-6 lg:px-8">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-ink-900 text-sky-300" aria-hidden="true">
-            <Wind size={24} strokeWidth={2.2} />
+            <Wind size={24} strokeWidth={2.2} aria-hidden="true" />
           </span>
           <div className="min-w-0">
             <p className="truncate text-lg font-extrabold leading-tight tracking-tight text-ink-900 sm:text-xl">

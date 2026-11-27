@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+/** Declarative root component: all orchestration lives in `useAirQualityPlan`. */
 import { RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import Header from './components/Header';
 import LocationSelector from './components/LocationSelector';
@@ -9,89 +9,45 @@ import IndoorHacksPanel from './components/IndoorHacksPanel';
 import SustainableSwaps from './components/SustainableSwaps';
 import AirCoachDrawer from './components/AirCoachDrawer';
 import ImpactCardModal from './components/ImpactCardModal';
-import { CITY_PRESETS, fetchTelemetry } from './services/airQualityApi';
-import { requestPlan } from './services/aiAssistantService';
-import { DEFAULT_PROFILE } from './utils/fallbackEngine';
-import type { AiPlan, City, LifestyleProfile, Telemetry } from './types/airQuality';
+import { useAirQualityPlan } from './hooks/useAirQualityPlan';
+import type { AiPlan } from './types/airQuality';
 
+/** Human-readable labels for the three possible plan sources. */
 const SOURCE_LABELS: Record<AiPlan['source'], string> = {
   gemini: 'Gemini 2.5 Flash',
   'telemetry-engine': 'Telemetry engine',
   'client-fallback': 'Offline telemetry engine',
 };
 
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : 'Something went wrong.';
-}
-
+/**
+ * Render the accessible, single-page VayuSaathi workspace.
+ * @returns The complete application tree.
+ */
 export default function App(): JSX.Element {
-  const [city, setCity] = useState<City>(CITY_PRESETS[0]);
-  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
-  const [telemetryLoading, setTelemetryLoading] = useState(true);
-  const [telemetryError, setTelemetryError] = useState('');
-  const [profile, setProfile] = useState<LifestyleProfile>(DEFAULT_PROFILE);
-  const [plan, setPlan] = useState<AiPlan | null>(null);
-  const [planLoading, setPlanLoading] = useState(false);
-  const [planError, setPlanError] = useState('');
-  const [regeneration, setRegeneration] = useState(0);
-  const [completedIds, setCompletedIds] = useState<string[]>([]);
-  const [activeSwapIds, setActiveSwapIds] = useState<string[]>(['swap-errands', 'swap-leaf-burning']);
-  const [coachOpen, setCoachOpen] = useState(false);
-  const [cardOpen, setCardOpen] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    setTelemetryLoading(true);
-    setTelemetryError('');
-    fetchTelemetry(city, controller.signal)
-      .then((data) => {
-        if (!active) return;
-        setTelemetry(data);
-        setTelemetryLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (!active || controller.signal.aborted) return;
-        setTelemetryError(describeError(error));
-        setTelemetryLoading(false);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [city]);
-
-  useEffect(() => {
-    if (!telemetry) return;
-    const controller = new AbortController();
-    let active = true;
-    setPlanLoading(true);
-    setPlanError('');
-    setCompletedIds([]);
-    requestPlan(telemetry, profile, controller.signal)
-      .then((result) => {
-        if (!active) return;
-        setPlan(result);
-        setPlanLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (!active || controller.signal.aborted) return;
-        setPlanError(describeError(error));
-        setPlanLoading(false);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [telemetry, profile, regeneration]);
-
-  const closeCoach = useCallback(() => setCoachOpen(false), []);
-  const closeCard = useCallback(() => setCardOpen(false), []);
-  const retryTelemetry = useCallback(() => setRegeneration((value) => value + 1), []);
-
-  const toggleCompleted = useCallback((id: string) => {
-    setCompletedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
-  }, []);
+  const {
+    city,
+    setCity,
+    telemetry,
+    telemetryLoading,
+    telemetryError,
+    profile,
+    setProfile,
+    plan,
+    planLoading,
+    planError,
+    regeneratePlan,
+    retryTelemetry,
+    completedIds,
+    toggleCompleted,
+    activeSwapIds,
+    setActiveSwapIds,
+    coachOpen,
+    setCoachOpen,
+    cardOpen,
+    setCardOpen,
+    closeCoach,
+    closeCard,
+  } = useAirQualityPlan();
 
   return (
     <>
@@ -155,7 +111,7 @@ export default function App(): JSX.Element {
           </div>
           <button
             type="button"
-            onClick={() => setRegeneration((value) => value + 1)}
+            onClick={regeneratePlan}
             disabled={!telemetry || planLoading}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-cyan-800 px-4 text-sm font-bold text-cyan-900 hover:bg-cyan-50 disabled:opacity-50"
           >

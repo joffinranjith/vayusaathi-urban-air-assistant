@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Activity, Cigarette, Lightbulb, RefreshCw, Wind } from 'lucide-react';
+import { CHART_COLORS, CHART_LAYOUT, CIGARETTE_PM25_PER_DAY } from '../constants/airQualityConstants';
 import type { AqiBand, Telemetry } from '../types/airQuality';
 import {
   cigaretteEquivalent,
@@ -50,6 +51,11 @@ function AqiBadge({ band, aqi }: { band: AqiBand; aqi: number }): JSX.Element {
   );
 }
 
+/**
+ * Render live AQI, pollutant metrics, an accessible chart and the inversion explainer.
+ * @param props - Telemetry, loading/error state and retry callback.
+ * @returns The telemetry banner section.
+ */
 export default function TelemetryBanner({ telemetry, loading, error, onRetry }: TelemetryBannerProps): JSX.Element {
   const band = useMemo(() => classifyAqi(telemetry?.current.usAqi ?? 0), [telemetry]);
   const lowHours = useMemo(() => (telemetry ? findLowestHours(telemetry.hourly) : []), [telemetry]);
@@ -84,8 +90,7 @@ export default function TelemetryBanner({ telemetry, loading, error, onRetry }: 
   ];
   const values = telemetry.hourly.pm25;
   const maxValue = Math.max(1, ...values);
-  const chartWidth = 744;
-  const chartHeight = 150;
+  const { width: chartWidth, height: chartHeight } = CHART_LAYOUT;
   const barWidth = values.length > 0 ? chartWidth / values.length : 0;
   const chartLabel = `24-hour PM2.5 forecast for ${telemetry.city.name}. ` +
     `Cleanest hours: ${lowHours.map((entry) => `${entry.label}, ${Math.round(entry.pm25)} micrograms per cubic metre`).join('; ') || 'unavailable'}. ` +
@@ -135,7 +140,7 @@ export default function TelemetryBanner({ telemetry, loading, error, onRetry }: 
             />
           </div>
           <p className="mt-2 text-[11px] leading-snug text-cyan-950">
-            Rough public-health analogy: about 22 µg/m³ of PM2.5 ≈ one cigarette. It compares dose, not how the smoke is produced.
+            Rough public-health analogy: about {CIGARETTE_PM25_PER_DAY} µg/m³ of PM2.5 ≈ one cigarette. It compares dose, not how the smoke is produced.
           </p>
         </div>
 
@@ -151,22 +156,22 @@ export default function TelemetryBanner({ telemetry, loading, error, onRetry }: 
           >
             <title>24-hour PM2.5 bar chart</title>
             <desc>{chartLabel}</desc>
-            <line x1={0} x2={chartWidth} y1={chartHeight - 22} y2={chartHeight - 22} stroke="#cbd5e1" strokeWidth={1} />
+            <line x1={0} x2={chartWidth} y1={chartHeight - CHART_LAYOUT.baselineInset} y2={chartHeight - CHART_LAYOUT.baselineInset} stroke={CHART_COLORS.baseline} strokeWidth={1} />
             {values.map((value, index) => {
-              const height = Math.max(3, (Math.max(0, value) / maxValue) * (chartHeight - 34));
-              const x = index * barWidth + barWidth * 0.14;
+              const height = Math.max(3, (Math.max(0, value) / maxValue) * (chartHeight - CHART_LAYOUT.barAreaInset));
+              const x = index * barWidth + barWidth * CHART_LAYOUT.barOffsetRatio;
               const isLow = lowIndices.includes(index);
               const isHigh = highIndices.includes(index);
-              const fill = isLow ? '#059669' : isHigh ? '#be123c' : '#94a3b8';
+              const fill = isLow ? CHART_COLORS.clean : isHigh ? CHART_COLORS.peak : CHART_COLORS.other;
               return (
-                <rect key={`${telemetry.hourly.time[index] ?? index}`} x={x} y={chartHeight - 22 - height} width={barWidth * 0.72} height={height} rx={2} fill={fill}>
+                <rect key={`${telemetry.hourly.time[index] ?? index}`} x={x} y={chartHeight - CHART_LAYOUT.baselineInset - height} width={barWidth * CHART_LAYOUT.barWidthRatio} height={height} rx={CHART_LAYOUT.cornerRadius} fill={fill}>
                   <title>{`${labelHour(telemetry.hourly.time[index] ?? '')}: ${Math.round(value)} µg/m³ PM2.5${isLow ? ' — cleanest hour' : ''}${isHigh ? ' — peak smog hour' : ''}`}</title>
                 </rect>
               );
             })}
             {values.map((_value, index) =>
-              index % 4 === 0 ? (
-                <text key={`label-${index}`} x={index * barWidth + barWidth / 2} y={chartHeight - 6} textAnchor="middle" fontSize={10} fill="#475569">
+              index % CHART_LAYOUT.labelEvery === 0 ? (
+                <text key={`label-${index}`} x={index * barWidth + barWidth / 2} y={chartHeight - 6} textAnchor="middle" fontSize={CHART_LAYOUT.labelFontSize} fill={CHART_COLORS.label}>
                   {labelHour(telemetry.hourly.time[index] ?? '')}
                 </text>
               ) : null,

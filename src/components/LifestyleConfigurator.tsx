@@ -80,6 +80,11 @@ const BUDGET_OPTIONS: readonly ChipOption<BudgetTier>[] = [
   { value: 'appliance', label: 'Smart appliances' },
 ];
 
+/**
+ * Render vulnerability, commute, home and budget controls for the plan.
+ * @param props - Current profile and change callback.
+ * @returns The lifestyle configurator section.
+ */
 export default function LifestyleConfigurator({ profile, onChange }: LifestyleConfiguratorProps): JSX.Element {
   const toggleVulnerability = (value: Vulnerability): void => {
     const next = profile.vulnerabilities.includes(value)
